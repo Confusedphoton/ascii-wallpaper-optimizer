@@ -59,6 +59,8 @@ OPTION_DEFAULTS: dict[str, object] = {
     "frame_stride": 1,
     "video_transition_frames": 0,
     "video_preview_ms": 0,
+    "video_start_ms": 0,
+    "video_end_ms": 0,
     "style": "headroom",
     "perceptual_loss": DEFAULT_PERCEPTUAL_LOSS,
     "font": "Monospace",
@@ -87,6 +89,8 @@ OPTION_DEFAULTS: dict[str, object] = {
     "flow_frame_steps": DEFAULT_FLOW_FRAME_STEPS,
     "flow_temporal_strength": DEFAULT_FLOW_TEMPORAL_STRENGTH,
     "crop": "fill",
+    "focus_x": 0.5,
+    "focus_y": 0.5,
     "background": "auto",
 }
 
@@ -107,6 +111,8 @@ INT_OPTION_BOUNDS: dict[str, tuple[int, int | None]] = {
     "frame_stride": (1, 10000),
     "video_transition_frames": (0, 118),
     "video_preview_ms": (0, 3000),
+    "video_start_ms": (0, None),
+    "video_end_ms": (0, None),
     "detail": (0, 4),
     "frames": (2, 120),
     "steps": (1, None),
@@ -119,6 +125,8 @@ INT_OPTION_BOUNDS: dict[str, tuple[int, int | None]] = {
 
 FLOAT_OPTION_BOUNDS: dict[str, tuple[float, float]] = {
     "dither": (0.0, 0.05),
+    "focus_x": (0.0, 1.0),
+    "focus_y": (0.0, 1.0),
     "transition_spread": (0.0, 0.9),
     "gradient_loss_strength": (0.0, 4.0),
     "glyph_luminance_bonus": (0.0, MAX_GLYPH_LUMINANCE_BONUS),
@@ -143,7 +151,9 @@ FLOW_OPTIONS: tuple[str, ...] = ("flow_strength", "flow_eddies", "flow_scale")
 FLOW_ANIMATED_OPTIONS: tuple[str, ...] = (
     "flow_loop_seconds", "flow_fps", "flow_frame_steps", "flow_temporal_strength",
 )
-VIDEO_OPTIONS: tuple[str, ...] = ("frame_stride", "video_transition_frames", "video_preview_ms")
+VIDEO_OPTIONS: tuple[str, ...] = (
+    "frame_stride", "video_transition_frames", "video_preview_ms", "video_start_ms", "video_end_ms",
+)
 TRANSITION_OPTION_NAMES: frozenset[str] = frozenset({
     "frames", "transition_steps", "transition_type", "transition_pace",
     "transition_field", "transition_spread",
@@ -151,11 +161,11 @@ TRANSITION_OPTION_NAMES: frozenset[str] = frozenset({
 
 # Shared option list copied into render signatures and CLI invocations.
 SIGNATURE_OPTION_NAMES: tuple[str, ...] = (
-    "input_format", "frame_stride", "video_transition_frames",
+    "input_format", "frame_stride", "video_transition_frames", "video_start_ms", "video_end_ms",
     "chars", "detail", "grayscale", "frames", "dither",
     "transition_type", "transition_pace", "transition_field", "transition_spread",
     "gradient_loss_strength", "glyph_luminance_bonus", "glyph_entropy_strength",
-    "style", "invert_ink", "background", "crop", "steps", "transition_steps", "seed",
+    "style", "invert_ink", "background", "crop", "focus_x", "focus_y", "steps", "transition_steps", "seed",
     "perceptual_loss", "flow_strength", "flow_eddies", "flow_scale",
     "flow_animated", "flow_loop_seconds", "flow_fps", "flow_frame_steps",
     "flow_temporal_strength",

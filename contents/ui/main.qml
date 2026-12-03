@@ -77,6 +77,7 @@ WallpaperItem {
 
     CacheClient {
         maximum: wallpaper.configuration.MaxCachedRenders || 20
+        gib: wallpaper.configuration.CacheBudgetGiB || 10
         autoSync: true
     }
 
@@ -190,6 +191,7 @@ WallpaperItem {
                 wrapMode: Text.WordWrap
                 color: "white"
                 text: renderer.renderState === "error" ? renderer.error
+                    : renderer.stage === "Render cancelled" ? qsTr("Render cancelled. Reopen wallpaper settings to render again.")
                     : renderer.renderState === "idle" ? (root.configImages.length
                         ? "Preparing ASCII wallpaper" : "Select an image in wallpaper settings")
                     : renderer.stage || "Preparing ASCII wallpaper"
@@ -201,6 +203,12 @@ WallpaperItem {
                 to: 1
                 value: renderer.progress
                 indeterminate: renderer.renderState === "connecting" || (renderer.renderState === "running" && renderer.progress === 0)
+            }
+            Controls.Button {
+                text: qsTr("Cancel")
+                visible: renderer.renderState === "queued" || renderer.renderState === "running"
+                enabled: !!renderer.jobGeneration && !renderer.cancelling
+                onClicked: renderer.cancelRender()
             }
         }
     }

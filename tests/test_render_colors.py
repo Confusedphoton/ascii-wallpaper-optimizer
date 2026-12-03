@@ -362,3 +362,19 @@ def test_invalid_color_profile_keeps_image_readable(tmp_path):
     Image.new("RGB", (4, 4), (90, 120, 150)).save(path, icc_profile=b"invalid ICC")
     actual = load_target(path, (4, 4), "fill", False)
     np.testing.assert_allclose(actual[0, 0], np.array([90, 120, 150]) / 255, atol=1e-7)
+
+
+def test_fill_focal_point_positions_the_crop_and_fit_ignores_it(tmp_path):
+    path = tmp_path / "panorama.png"
+    source = np.zeros((4, 8, 3), dtype=np.uint8)
+    source[:, :4, 0] = 255
+    source[:, 4:, 2] = 255
+    Image.fromarray(source).save(path)
+    left = load_target(path, (4, 4), "fill", False, focus=(0.0, 0.5))
+    right = load_target(path, (4, 4), "fill", False, focus=(1.0, 0.5))
+    np.testing.assert_array_equal(left[0, 0], [1, 0, 0])
+    np.testing.assert_array_equal(right[0, 0], [0, 0, 1])
+    np.testing.assert_array_equal(
+        load_target(path, (4, 4), "fit", False, focus=(0.0, 0.5)),
+        load_target(path, (4, 4), "fit", False, focus=(1.0, 0.5)),
+    )

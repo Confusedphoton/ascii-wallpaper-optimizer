@@ -150,12 +150,40 @@ def test_cache_limit_evicts_old_generations_and_persists(tmp_path, request_setti
     assert not Path(renders[0]["directory"]).exists()
     assert Path(renders[1]["directory"]).exists()
     assert Path(renders[2]["directory"]).exists()
-    assert queue.cache_status() == {"maximum": 2, "count": 2}
+    status = queue.cache_status()
+    assert (status["maximum"], status["count"]) == (2, 2)
     restarted = service.RenderQueue(queue.cache, start_worker=False)
     assert restarted.maximum_cached_renders == 2
     assert restarted.status(renders[0]["id"]) is None
     assert restarted.submit(dict(request_settings, detail=1))["state"] == "ready"
     assert restarted.submit(dict(request_settings, detail=0))["state"] == "queued"
+
+
+def test_cache_byte_budget_evicts_an_unused_generation_before_the_displayed_one(tmp_path, request_settings, monkeypatch):
+    monkeypatch.setattr(service, "GIB", 40 * 1024)
+    queue = service.RenderQueue(tmp_path / "cache", start_worker=False)
+    current = queue.submit(dict(request_settings, client_id="screen"))
+    publish(queue, current)
+    idle = queue.submit(dict(request_settings, detail=2))
+    publish(queue, idle)
+
+    status = queue.configure_cache(20, 1)
+    assert status["bytes"] <= 40 * 1024
+    assert Path(current["directory"]).is_dir()
+    assert not Path(idle["directory"]).exists()
+    assert service.RenderQueue(queue.cache, start_worker=False).cache_status()["gib"] == 1
+
+
+def test_cancel_detaches_only_the_requesting_client(tmp_path, request_settings):
+    queue = service.RenderQueue(tmp_path / "cache", start_worker=False)
+    first = queue.submit(dict(request_settings, client_id="preview"))
+    other = queue.submit(dict(request_settings, client_id="screen"))
+    key, generation = first["id"], first["generation"]
+    assert queue.cancel(key, "outsider", generation) == {"cancelled": False}
+    assert queue.cancel(key, "preview", generation) == {"cancelled": True}
+    assert queue.status(other["id"])["state"] == "queued"
+    assert queue.cancel(key, "screen", generation) == {"cancelled": True}
+    assert queue.status(key)["state"] == "superseded"
 
 
 def test_clear_cache_retains_displayed_and_running_assets_then_releases_them(tmp_path, request_settings):
@@ -353,7 +381,9 @@ def test_http_validation_status_and_manifest_generation(tmp_path, request_settin
         request = Request(base + "/v1/cache", data=b'{"maximum": 3}',
                           headers={"Content-Type": "application/json"})
         with urlopen(request, timeout=3) as response:
-            assert json.load(response) == {"maximum": 3, "count": 1}
+            cache = json.load(response)
+            assert (cache["maximum"], cache["count"]) == (3, 1)
+            assert cache["bytes"] > 0
         with urlopen(base + "/v1/cache", timeout=3) as response:
             assert json.load(response)["maximum"] == 3
         request = Request(base + "/v1/cache/clear", data=b'{}',

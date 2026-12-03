@@ -17,7 +17,8 @@ const missingLegacySpace = ".´:rszunvcxLOGDQ0KNMW&@"
 const defaults = {
     Mode: "Image", Images: [], FontFamily: "Monospace", AsciiChars: Array.from(standardChars),
     Detail: 1, Grayscale: false, SlideInterval: 10, TransitionFrames: 16,
-    FrameStride: 1, VideoTransitionFrames: 0,
+    FrameStride: 1, VideoTransitionFrames: 0, VideoStartMs: 0, VideoEndMs: 0,
+    Crop: "fill", FocusX: 0.5, FocusY: 0.5,
     TransitionDuration: 1500, TransitionType: "glyph-path", TransitionPace: "ease-in-out", TransitionField: "blue-noise",
     TransitionSpread: 0.65, Dither: 0.005, GradientLossStrength: 1.5,
     GlyphLuminanceBonus: 0.12, GlyphEntropyStrength: 0.01,

@@ -12,6 +12,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -34,6 +35,8 @@ MAX_BODY = 65536
 CONSUMER_TTL = 90.0
 MAX_RETAINED_JOBS = 256
 MAX_PENDING_JOBS = 64
+DEFAULT_CACHE_GIB = 10
+GIB = 1024 ** 3
 OVERRIDE_PATH = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "ascii-wallpaper-optimizer" / "override.json"
 PROFILES_PATH = OVERRIDE_PATH.with_name("profiles.json")
 override_lock = threading.Lock()
@@ -151,10 +154,9 @@ def _source_paths(raw: dict) -> tuple[str, list[str]]:
 
 @lru_cache(maxsize=32)
 def _video_source_info(path: Path, fingerprint: tuple[int, ...]) -> dict:
-    from .video import probe_video
+    from .video import inspect_video
 
-    info = probe_video(path)
-    return {"source_frames": len(info.frame_times_ms), "duration_ms": info.duration_ms}
+    return inspect_video(path)
 
 
 def _inspect_sources(raw: dict) -> dict:
@@ -228,6 +230,16 @@ def _file_hash(path: Path) -> str:
     return value
 
 
+def _disk_bytes(path: Path) -> int:
+    try:
+        if path.is_dir():
+            return sum(file.stat().st_blocks * 512 for file in path.rglob("*") if file.is_file())
+        return path.stat().st_blocks * 512
+    except FileNotFoundError:
+        # A worker may rename an entry while the cache size is being sampled.
+        return 0
+
+
 class RenderQueue:
     def __init__(self, cache: Path | None = None, *, start_worker: bool = True) -> None:
         self.jobs: dict[str, dict] = {}
@@ -238,10 +250,17 @@ class RenderQueue:
         self.cache = cache or Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ascii-wallpaper-optimizer"
         self.cache.mkdir(parents=True, exist_ok=True)
         self.maximum_cached_renders = 20
+        self.cache_gib = DEFAULT_CACHE_GIB
+        self.generation_sizes: dict[Path, int] = {}
         self.clear_stills_pending = False
         self.active_video_sources: list[Path] = []
+        self.worker_process: subprocess.Popen | None = None
         try:
-            maximum = json.loads((self.cache / "settings.json").read_text())["maximum"]
+            config = json.loads((self.cache / "settings.json").read_text())
+            maximum = config["maximum"]
+            gib = config.get("gib", DEFAULT_CACHE_GIB)
+            if type(gib) is int and 1 <= gib <= 1000:
+                self.cache_gib = gib
             if isinstance(maximum, int) and not isinstance(maximum, bool) and 1 <= maximum <= 1000:
                 self.maximum_cached_renders = maximum
         except (OSError, ValueError, KeyError, TypeError):
@@ -264,7 +283,7 @@ class RenderQueue:
             process = job.get("process")
             if process is not None and process.poll() is None:
                 try:
-                    process.terminate()
+                    os.killpg(process.pid, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
 
@@ -368,6 +387,26 @@ class RenderQueue:
             self.pending.put((key, generation))
             return self._public(job)
 
+    def cancel(self, key: str, client: str, generation: str) -> dict:
+        with self.lock:
+            job = self.jobs.get(key)
+            if (not job or job["generation"] != generation or client not in job["clients"]
+                    or job["state"] not in ("queued", "running")):
+                return {"cancelled": False}
+            displayed = self.displayed.get(client)
+            self._detach(client)
+            if displayed:
+                old_key = Path(displayed).parent.name
+                old = self.jobs.get(old_key)
+                if old_key == key and job["state"] == "superseded":
+                    old = self._cached_job(key)
+                    if old:
+                        self.jobs[key] = old
+                if old and old["state"] == "ready":
+                    self._attach(old, client)
+                    self.displayed[client] = displayed
+            return {"cancelled": True}
+
     def _attach(self, job: dict, client: str) -> None:
         if client:
             job["clients"].add(client)
@@ -422,16 +461,37 @@ class RenderQueue:
         job.update(state="ready", progress=1.0, stage="Ready", manifest=manifest)
         self._prune_cache()
 
-    def cache_status(self) -> dict:
-        return {"maximum": self.maximum_cached_renders, "count": len(self._generations())}
+    def _cache_entries(self):
+        generations = self._generations()
+        reusable = [entry for name in ("stills", "loops", "timelines")
+                    for entry in (self.cache / name).glob("*")]
+        return generations, reusable
 
-    def configure_cache(self, maximum) -> dict:
+    def _generation_bytes(self, path: Path) -> int:
+        if path in self.generation_sizes:
+            return self.generation_sizes[path]
+        size = _disk_bytes(path)
+        if (path / "manifest.json").is_file():
+            self.generation_sizes[path] = size
+        return size
+
+    def cache_status(self) -> dict:
+        generations, reusable = self._cache_entries()
+        return {"maximum": self.maximum_cached_renders, "count": len(generations),
+                "gib": self.cache_gib,
+                "bytes": sum(map(self._generation_bytes, generations)) + sum(map(_disk_bytes, reusable))}
+
+    def configure_cache(self, maximum, gib=None) -> dict:
         if not isinstance(maximum, int) or isinstance(maximum, bool) or not 1 <= maximum <= 1000:
             raise ValueError("Maximum cached renders must be an integer from 1 to 1000.")
+        if gib is not None and (type(gib) is not int or not 1 <= gib <= 1000):
+            raise ValueError("Cache disk limit must be an integer from 1 to 1000 GiB.")
         with self.lock:
             self.maximum_cached_renders = maximum
+            if gib is not None:
+                self.cache_gib = gib
             temporary = self.cache / "settings.tmp"
-            temporary.write_text(json.dumps({"maximum": maximum}) + "\n")
+            temporary.write_text(json.dumps({"maximum": maximum, "gib": self.cache_gib}) + "\n")
             temporary.replace(self.cache / "settings.json")
             self._expire()
             self._prune_cache()
@@ -450,6 +510,7 @@ class RenderQueue:
                 and re.fullmatch(r"[a-f0-9]{32}", directory.name)]
 
     def _remove_generation(self, directory: Path) -> None:
+        self.generation_sizes.pop(directory, None)
         reference = directory.parent / "current.json"
         try:
             if json.loads(reference.read_text()).get("directory") == str(directory):
@@ -470,7 +531,8 @@ class RenderQueue:
                      if job["clients"] or job["state"] in ("queued", "running")}
         protected.update(Path(directory) for directory in self.displayed.values())
         protected.update(self.active_video_sources)
-        generations = sorted(self._generations(), key=lambda directory: directory.stat().st_mtime)
+        generations, _ = self._cache_entries()
+        generations.sort(key=lambda directory: directory.stat().st_mtime)
         excess = len(generations) if clear else max(0, len(generations) - self.maximum_cached_renders)
         for directory in generations:
             if excess <= 0:
@@ -481,8 +543,8 @@ class RenderQueue:
             excess -= 1
         # The CLI writes reusable stills while it runs. Defer their cleanup
         # until no worker is using them, rather than deleting an open cache.
-        if any(job["state"] == "running" or (job.get("process") is not None
-               and job["process"].poll() is None) for job in self.jobs.values()):
+        if ((self.worker_process is not None and self.worker_process.poll() is None)
+                or any(job["state"] == "running" for job in self.jobs.values())):
             return
         for stills in (self.cache / "stills", self.cache / "loops"):
             if self.clear_stills_pending:
@@ -500,7 +562,33 @@ class RenderQueue:
                     for generation in entry.iterdir():
                         if generation.is_dir() and re.fullmatch(r"[a-f0-9]{32}", generation.name) and generation.name != current:
                             shutil.rmtree(generation)
+        timeline_dir = self.cache / "timelines"
+        if self.clear_stills_pending:
+            shutil.rmtree(timeline_dir, ignore_errors=True)
+        elif timeline_dir.exists():
+            entries = sorted(timeline_dir.glob("*.json"), key=lambda path: path.stat().st_mtime, reverse=True)
+            for entry in entries[self.maximum_cached_renders:]:
+                entry.unlink()
         self.clear_stills_pending = False
+
+        generations, reusable = self._cache_entries()
+        sizes = {path: self._generation_bytes(path) for path in generations}
+        sizes.update({path: _disk_bytes(path) for path in reusable})
+        excess_bytes = sum(sizes.values()) - self.cache_gib * GIB
+        if excess_bytes <= 0:
+            return
+        for path in sorted(sizes, key=lambda entry: entry.stat().st_mtime):
+            if path in protected:
+                continue
+            if path in generations:
+                self._remove_generation(path)
+            elif path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+            excess_bytes -= sizes[path]
+            if excess_bytes <= 0:
+                break
 
     def _reusable_videos(self, settings: dict) -> list[Path]:
         expected = {name: value for name, value in settings.items()
@@ -538,11 +626,14 @@ class RenderQueue:
                 command = self._command(job)
                 recent_lines: list[str] = []
                 with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                      text=True, bufsize=1) as process:
+                                      text=True, bufsize=1, start_new_session=True) as process:
                     with self.lock:
-                        job["process"] = process
+                        self.worker_process = job["process"] = process
                         if job["state"] == "superseded":
-                            process.terminate()
+                            try:
+                                os.killpg(process.pid, signal.SIGTERM)
+                            except ProcessLookupError:
+                                pass
                     assert process.stdout is not None
                     for line in process.stdout:
                         line = line.strip()
@@ -572,6 +663,12 @@ class RenderQueue:
                     if job is not None:
                         job.pop("process", None)
                         job.pop("reuse_video_from", None)
+                        if job["state"] in ("error", "superseded"):
+                            directory = Path(job["directory"])
+                            shutil.rmtree(directory, ignore_errors=True)
+                            for stage in directory.parent.glob(f".ascii-video-{generation}-*"):
+                                shutil.rmtree(stage, ignore_errors=True)
+                    self.worker_process = None
                     self.active_video_sources = []
                     self._prune_cache()
                 self.pending.task_done()
@@ -594,6 +691,8 @@ class RenderQueue:
                 command.append("--" + name.replace("_", "-"))
         if job["force"]:
             command.append("--force")
+        if settings.get("input_format") == "video":
+            command.extend(("--video-timeline-cache", str(self.cache / "timelines")))
         if settings.get("video_preview_ms"):
             command.extend(("--video-preview-ms", str(settings["video_preview_ms"])))
         for directory in job.get("reuse_video_from", ()):
@@ -637,7 +736,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {"error": "Unknown endpoint"})
 
     def do_POST(self) -> None:
-        if self.path not in ("/v1/render", "/v1/override", "/v1/profiles", "/v1/cache", "/v1/cache/clear", "/v1/source-info"):
+        if self.path not in ("/v1/render", "/v1/override", "/v1/profiles", "/v1/cache", "/v1/cache/clear", "/v1/source-info", "/v1/cancel"):
             self._json(404, {"error": "Unknown endpoint"})
             return
         if self.headers.get("Content-Type", "").split(";", 1)[0] != "application/json":
@@ -653,7 +752,9 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/v1/profiles":
                 self._json(200, {"profiles": set_profiles(request)})
             elif self.path == "/v1/cache":
-                self._json(200, self.queue.configure_cache(request["maximum"]))
+                self._json(200, self.queue.configure_cache(request["maximum"], request.get("gib")))
+            elif self.path == "/v1/cancel":
+                self._json(200, self.queue.cancel(request["id"], request["client_id"], request["generation"]))
             elif self.path == "/v1/cache/clear":
                 self._json(200, self.queue.clear_cache())
             elif self.path == "/v1/source-info":

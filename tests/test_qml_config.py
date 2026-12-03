@@ -112,3 +112,5 @@ def test_wallpaper_settings_persistence_and_preview(tmp_path: Path, config_servi
     assert [(render.get("video_preview_ms", 0), render["force"]) for render in video_renders] == [
         (3000, False), (0, False),
     ]
+    assert [(render["video_start_ms"], render["video_end_ms"], render["focus_x"])
+            for render in video_renders] == [(1000, 3500, 0.25)] * 2

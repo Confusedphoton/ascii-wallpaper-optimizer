@@ -11,6 +11,7 @@ import re
 import shutil
 import tempfile
 import threading
+import time
 import uuid
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -74,7 +75,7 @@ from .transition import (
     phase_offsets,
     transport_cells,
 )
-from .video import decode_frames, frame_durations, probe_video
+from .video import VideoInfo, clip_window, decode_frames, frame_durations, probe_video
 
 MAP_KINDS = ("glyph", "color", "background")
 STILL_KINDS = (*MAP_KINDS, "preview")
@@ -317,7 +318,7 @@ def _render_transition(index: int, images: list[Path], output: Path,
         np.stack((start.glyph.ravel(), target_glyphs.ravel()), axis=1), axis=0))
     if longest > args.frames - 1:
         raise ValueError(f"This transition needs at least {longest + 1} frames for adjacent glyph steps")
-    source_target = (load_target(images[index], args.size, args.crop, args.grayscale)
+    source_target = (load_target(images[index], args.size, args.crop, args.grayscale, focus=(args.focus_x, args.focus_y))
                      if args.transition_field == "salience" else None)
     offsets = phase_offsets(shape, args.transition_field, args.seed + index * 10007,
                             source_target)
@@ -414,6 +415,7 @@ def _video_endpoint_sources(directories, signature):
             if _video_endpoint_settings(previous) != settings:
                 continue
             stride = int(previous["frame_stride"])
+            first = int(manifest["video"].get("first_source_frame", 0))
             spacing = int(previous["video_transition_frames"]) + 1
             count = int(manifest["video"]["frame_count"])
             if stride < 1 or spacing < 1 or count < 1 or (count - 1) % spacing:
@@ -421,7 +423,7 @@ def _video_endpoint_sources(directories, signature):
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
             continue
         for index, frame in enumerate(range(0, count, spacing)):
-            endpoints.setdefault(index * stride, []).append(directory / "video" / f"{frame:04d}")
+            endpoints.setdefault(first + index * stride, []).append(directory / "video" / f"{frame:04d}")
     return endpoints
 
 
@@ -441,7 +443,25 @@ def _build_video(args: argparse.Namespace, source: Path, output: Path,
                  signature: dict, masks: np.ndarray, cell: tuple[int, int],
                  sdf_spread: float) -> None:
     """Optimize only sampled frames, then emit a timestamp-preserving clip."""
-    info = probe_video(source).prefix(args.video_preview_ms)
+    end = args.video_end_ms
+    if args.video_preview_ms:
+        preview_end = args.video_start_ms + args.video_preview_ms
+        end = min(end, preview_end) if end else preview_end
+    cache = getattr(args, "video_timeline_cache", None)
+    timeline = cache / (signature["image_hashes"][0] + ".json") if cache else None
+    info = None
+    if timeline:
+        try:
+            saved = json.loads(timeline.read_text())
+            info = VideoInfo(tuple(saved["times"]), saved["duration"])
+        except (OSError, TypeError, ValueError, KeyError):
+            pass
+    if info is None:
+        info = probe_video(source, until_ms=end)
+        if timeline and not end:
+            timeline.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_json(timeline, {"times": info.frame_times_ms, "duration": info.duration_ms})
+    first, info = clip_window(info, args.video_start_ms, end)
     times = info.sampled_times(args.frame_stride)
     durations = frame_durations(info, args.frame_stride, args.video_transition_frames)
     count = len(durations)
@@ -464,11 +484,13 @@ def _build_video(args: argparse.Namespace, source: Path, output: Path,
         except (OSError, ValueError, TypeError, KeyError):
             pass
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".ascii-video-", dir=output.parent) as temporary:
+    generation = getattr(args, "generation", None)
+    stage_prefix = f".ascii-video-{generation}-" if generation else ".ascii-video-"
+    with tempfile.TemporaryDirectory(prefix=stage_prefix, dir=output.parent) as temporary:
         stage = Path(temporary) / "render"
         stage.mkdir()
         reusable = [output, *getattr(args, "reuse_video_from", ())]
-        _write_video(args, source, stage, signature, masks, cell, info, times, durations, reusable, sdf_spread)
+        _write_video(args, source, stage, signature, masks, cell, info, times, durations, reusable, sdf_spread, first)
         (output / "stills").mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="previous-", dir=temporary) as backup:
             previous = Path(backup)
@@ -494,7 +516,7 @@ def _build_video(args: argparse.Namespace, source: Path, output: Path,
         print('ASCII_PROGRESS {"progress": 1.0, "stage": "Ready"}', flush=True)
 
 
-def _write_video(args, source, output, signature, masks, cell, info, times, durations, reuse_from, sdf_spread):
+def _write_video(args, source, output, signature, masks, cell, info, times, durations, reuse_from, sdf_spread, first):
     count = len(durations)
     save_atlas(masks, output / "atlas.png")
     save_metadata(args.size, cell, len(args.chars), output / "metadata.png",
@@ -528,14 +550,17 @@ def _write_video(args, source, output, signature, masks, cell, info, times, dura
         emitted += 1
         return persisted
 
-    limit = {"limit": len(times)} if args.video_preview_ms else {}
-    decoded = decode_frames(source, args.size, args.crop, args.grayscale, args.frame_stride, **limit)
+    solve_seconds = 0.0
+    solves = 0
+    limit = len(times) if args.video_preview_ms or args.video_end_ms else None
+    decoded = decode_frames(source, args.size, args.crop, args.grayscale, args.frame_stride,
+                            limit=limit, first=first, focus=(args.focus_x, args.focus_y))
     sampled_count = 0
     try:
         for index, target in enumerate(decoded):
             if index >= len(times):
                 raise ValueError("Decoded video frame count does not match its timing metadata")
-            original_index = index * args.frame_stride
+            original_index = first + index * args.frame_stride
             endpoint_signature = dict(endpoint_settings, source_frame=original_index,
                                       seed=args.seed + original_index)
             cache_key = hashlib.sha256(json.dumps(endpoint_signature, sort_keys=True).encode()).hexdigest()
@@ -550,6 +575,7 @@ def _write_video(args, source, output, signature, masks, cell, info, times, dura
                 print(f"Reusing cached video frame {index + 1}/{len(times)}", flush=True)
             else:
                 print(f"Optimizing video frame {index + 1}/{len(times)}", flush=True)
+                started = time.monotonic()
                 grid = solve_style(target, masks, style=args.style, invert_ink=args.invert_ink,
                                    seed=args.seed + original_index, steps=args.steps, dither=args.dither,
                                    background=args.background,
@@ -561,6 +587,8 @@ def _write_video(args, source, output, signature, masks, cell, info, times, dura
                                    sdf_spread=sdf_spread,
                                    on_progress=lambda fraction, stage, index=index: report(
                                        fraction, f"Video frame {index + 1}/{len(times)}: {stage}"))
+                solve_seconds += time.monotonic() - started
+                solves += 1
                 endpoint = Grid(grid.glyph, quantize_playback_lab(grid.color),
                                 quantize_playback_lab(grid.background), weight=grid.weight)
             if previous is not None and args.video_transition_frames:
@@ -589,7 +617,10 @@ def _write_video(args, source, output, signature, masks, cell, info, times, dura
         decoded.close()
     if sampled_count != len(times) or emitted != count:
         raise ValueError("Decoded video frame count does not match its timing metadata")
-    video = {"path": "video", "frame_count": count, "duration_ms": info.duration_ms}
+    video = {"path": "video", "frame_count": count, "duration_ms": info.duration_ms,
+             "first_source_frame": first}
+    if solves:
+        video["solve_seconds_per_sample"] = solve_seconds / solves
     if all(math.isclose(duration, durations[0], rel_tol=1e-9, abs_tol=1e-6) for duration in durations):
         video["frame_duration_ms"] = info.duration_ms / count
     else:
@@ -798,7 +829,7 @@ def _build_directory(args: argparse.Namespace) -> None:
                 shutil.copytree(cached_clip, loop_dir)
                 info = json.loads((loop_dir / "clip.json").read_text())
             else:
-                target = load_target(image, args.size, args.crop, args.grayscale)
+                target = load_target(image, args.size, args.crop, args.grayscale, focus=(args.focus_x, args.focus_y))
                 info = _render_flow_image(
                     target, masks, args, loop_dir, args.seed + index,
                     lambda fraction, stage: report(fraction, f"Image {index + 1}/{len(images)}: {stage}"),
@@ -825,7 +856,7 @@ def _build_directory(args: argparse.Namespace) -> None:
             grid = _load_grid(still_dir, sdf_spread=sdf_spread)
         else:
             print(f"Optimizing still {index + 1}/{len(images)}: {image}", flush=True)
-            target = load_target(image, args.size, args.crop, args.grayscale)
+            target = load_target(image, args.size, args.crop, args.grayscale, focus=(args.focus_x, args.focus_y))
             grid = solve_style(target, masks, style=style, invert_ink=invert_ink,
                                seed=args.seed + index, steps=args.steps,
                                dither=args.dither,
@@ -939,6 +970,11 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--detail", type=int, choices=(0, 1, 2, 3, 4), default=d["detail"])
     parser.add_argument("--cell", type=_size, help="Override cell dimensions")
     parser.add_argument("--crop", choices=("fill", "fit"), default=d["crop"])
+    parser.add_argument("--focus-x", type=float, default=d["focus_x"])
+    parser.add_argument("--focus-y", type=float, default=d["focus_y"])
+    parser.add_argument("--video-start-ms", type=int, default=0)
+    parser.add_argument("--video-end-ms", type=int, default=0)
+    parser.add_argument("--video-timeline-cache", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--grayscale", action="store_true")
     parser.add_argument("--frames", type=int, default=d["frames"], help="Frames per slideshow transition")
     parser.add_argument("--transition-type", choices=TYPES, default=d["transition_type"],

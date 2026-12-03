@@ -1,13 +1,18 @@
-The `compare_*.py` scripts create visual comparisons and JSON metrics using the
-current renderer. Run them from the repository root with the project's virtual
-environment. Most use the screenshot fixtures and constants near the top of the
-file; `compare_color_strategies.py` also accepts a source image, output directory,
-size, cell size, and optimization steps as command-line options.
+## Run current comparisons
+
+Run these commands from the repository root. Set `--device cpu` for CPU rendering.
 
 ```sh
-.venv/bin/python scripts/compare_color_strategies.py example.png \
-  --output rendered/comparison --size 960x540 --cell 8x16 --steps 36
+.venv/bin/python -m ascii_optimizer.launcher experiments/compare_sdf.py --device auto
+.venv/bin/python -m ascii_optimizer.launcher experiments/compare_stroke_graph.py --device auto
+.venv/bin/python -m ascii_optimizer.launcher scripts/compare_flow.py --device auto
+.venv/bin/python scripts/view_renders.py --report rendered/flow_domains/review
 ```
+
+The notes below preserve the methods and results of earlier experiments.
+Some historical runners only exist in the Git revisions that produced those results.
+
+## Historical experiment notes
 
 Shared helpers in `experiment_utils.py` keep grid colors in OKLab, round-trip ink,
 background, and masks through playback's RGB8 assets, then apply the display
@@ -20,10 +25,6 @@ frame-wide glyph entropy at strengths 0.005, 0.01, 0.02, and 0.06 on all four so
 images in `screenshots/`, at cell sizes 12×24 and 8×16. It saves source/before/after
 previews, enlarged glyph crops, discrete grids, glyph histograms, color and edge
 errors, reproducibility metadata, and a `review.md` with links to each comparison.
-
-```sh
-.venv/bin/python -m ascii_optimizer.launcher scripts/compare_glyph_entropy.py --device cuda
-```
 
 Use `--device cpu` without a GPU. `--width`, `--cells`, `--steps`, `--strengths`,
 `--dither`, `--chars`, and `--output` override the experiment settings. Every
@@ -58,11 +59,6 @@ panels include enlarged crops, complete previews, saved grids, and a report.
 The additional boundary metric counts green ink in cells containing both blue
 and yellow source pixels; its thresholds are a diagnostic heuristic.
 
-```sh
-.venv/bin/python -m ascii_optimizer.launcher scripts/compare_error_movement.py \
-  --device cuda --strengths 1 4 12 32 64
-```
-
 Use `--device cpu` without a GPU. `--width`, `--cells`, `--steps`, and
 `--output` override the comparison settings. The optional Python API argument
 `glyph_error_movement_strength` defaults to zero. These experiments now inherit
@@ -90,13 +86,6 @@ already in the full bank and are not appended again. The production default is
 `use_shortlist=False`; the former shortlist is retained only as an explicit
 Python API comparison mode. Legacy candidate limits are ignored by production
 CLI/service rendering and excluded from cache identities.
-
-```sh
-.venv/bin/python -m ascii_optimizer.launcher scripts/compare_glyph_search.py --device cuda
-.venv/bin/python -m ascii_optimizer.launcher scripts/compare_glyph_search.py \
-  --device cuda --steps 144 --cells 8x16 --strengths 0 4 12 \
-  --output rendered/glyph_search/longer
-```
 
 Reports include the original per-cell shortlists, the fraction of final glyphs
 outside them, and coverage/histograms in two blush cheek regions. Focus panels
@@ -136,11 +125,6 @@ replacement includes neighboring pixels and affected globally aligned pooling
 blocks; accepted batches must improve the complete discrete objective. Ink is
 refitted during repeated refinement and after glyph selection.
 
-```sh
-.venv/bin/python -m ascii_optimizer.launcher scripts/compare_discrete_layout.py \
-  --device cuda --baseline-ref <commit-before-the-fix>
-```
-
 Before committing the fix, `--baseline-ref HEAD` selects the previous optimizer.
 Alternatively, pass `--baseline-file /path/to/optimizer.py`. The script preserves
 that source as `optimizer_before.py` and the current renderer as
@@ -172,13 +156,6 @@ small floating-point differences can change tied or nearly tied choices.
 `trace_solver.py` records the full optimization trajectory and renders stage
 comparisons for the tail and blush fixtures. Install optional plotting support
 with `uv pip install --python .venv/bin/python '.[diagnostics]'`, then run:
-
-```sh
-.venv/bin/python -m ascii_optimizer.launcher scripts/trace_solver.py \
-  --device cuda --steps 36 --step-budgets 0 36 72 \
-  --refinement-sweeps 2 --refinement-budgets 0 1 2 4 --polish-steps 9 \
-  --timing-repeats 3 --output rendered/solver_diagnostics/saturation_fixed
-```
 
 The Python API accepts an optional `SolverTrace` through `solve(...,
 diagnostics=trace)` or headroom `solve_style(..., diagnostics=trace)`. Call
@@ -272,7 +249,6 @@ cached preview can come from an earlier renderer revision.
   --device cuda --width 3414 \
   --variants baseline brightness_2 tensor combined_add combined_tensor_add combined_strokes \
   --output rendered/perceptual_experiments/native
-.venv/bin/python scripts/plot_perceptual.py rendered/perceptual_experiments/native
 ```
 
 The viewing hypothesis is a 13-inch 16:10 display at two feet. Image samples
@@ -353,8 +329,6 @@ brightness reference is the source mapped into the atlas display range;
 independent metrics continue to compare with the original source.
 
 ```sh
-.venv/bin/python -m ascii_optimizer.launcher scripts/compare_objective.py image.jpg \
-  --manifest /path/to/completed/manifest.json --label fix --output rendered/review
 .venv/bin/python scripts/view_renders.py \
   --image Source=rendered/review/source.png \
   --image Current=rendered/review/current/final.png \
@@ -368,7 +342,7 @@ the fixed linear-RGB reference range and effective coefficients, including the
 0.1 pixel-family scale and 0.2 relative-chroma term. Source/image-specific crops belong in analysis only;
 production does not inspect glyph names, semantic regions, or image identities.
 
-Normal production headroom renders now return the raw Adam terminal. Use `compare_objective.py --postprocess` or the Python `postprocess=True` option to inspect optional dither and color polish. Existing comparison images retain their original meaning; changing the output stage invalidates render caches through the source revision.
+Normal production headroom renders now return the raw Adam terminal. Use the Python `postprocess=True` option to inspect optional dither and color polish. Existing comparison images retain their original meaning; changing the output stage invalidates render caches through the source revision.
 
 ## Animated flow review
 

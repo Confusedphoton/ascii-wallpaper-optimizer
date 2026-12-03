@@ -37,6 +37,9 @@ Item {
     property var displayManifest: ({})
     readonly property bool displayShortPreview: Number(displayRequestSettings.video_preview_ms) > 0
     property string jobId: ""
+    property string jobGeneration: ""
+    property bool cancelling: false
+    property real renderStartedAt: 0
     property int requestSerial: 0
     property bool currentRequestForced: false
     property bool submissionPending: false
@@ -61,6 +64,7 @@ Item {
 
     onSettingsKeyChanged: {
         cancelRequest()
+        cancelling = false
         currentRequestForced = false
         submissionPending = false
         settingsPending = !displayDirectory || !displayMatchesRequest()
@@ -169,6 +173,7 @@ Item {
         return Object.keys(requestSettings).every(function(key) {
             let saved = displayRequestSettings[key]
             const animationDefaults = {input_format: "images", frame_stride: 1, video_transition_frames: 0,
+                video_start_ms: 0, video_end_ms: 0, crop: "fill", focus_x: 0.5, focus_y: 0.5,
                 flow_animated: false, flow_loop_seconds: 10,
                 flow_fps: 12, flow_frame_steps: 12, flow_temporal_strength: 0.8}
             if (saved === undefined && animationDefaults[key] !== undefined)
@@ -194,6 +199,8 @@ Item {
         progress = Math.max(0, Math.min(1, Number(job.progress) || 0))
         directory = job.directory || ""
         jobId = job.id || jobId
+        jobGeneration = job.generation || ""
+        if (job.state === "running" && renderState !== "running") renderStartedAt = Date.now()
         renderState = job.state || "error"
         retryAttempt = 0
         retry.stop()
@@ -229,6 +236,26 @@ Item {
         assetsReady()
     }
 
+    function cancelRender() {
+        if (!jobId || !jobGeneration || cancelling) return
+        cancelRequest()
+        retry.stop()
+        cancelling = true
+        const payload = {id: jobId, generation: jobGeneration, client_id: clientId}
+        sendRequest("POST", "/v1/cancel", payload, function(status, reply) {
+            client.cancelling = false
+            if (status !== 200 || !reply.cancelled) {
+                client.checkStatus()
+                return
+            }
+            client.jobId = ""
+            client.submissionPending = false
+            client.renderState = client.displayDirectory ? "ready" : "idle"
+            client.stage = "Render cancelled"
+            client.resumeSavedStatus()
+        })
+    }
+
     function cancelRequest() {
         requestSerial++
         const previous = activeRequest
@@ -239,6 +266,7 @@ Item {
     }
 
     function connectionFailed(message) {
+        cancelling = false
         renderState = "error"
         error = message
         retry.restart()
@@ -280,6 +308,8 @@ Item {
     function start(force, previewMilliseconds) {
         retry.stop()
         cancelRequest()
+        cancelling = false
+        renderStartedAt = 0
         jobId = ""
         submissionPending = false
         const request = JSON.parse(settingsKey)

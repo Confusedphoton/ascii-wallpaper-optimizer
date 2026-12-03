@@ -12,6 +12,7 @@ import "Profiles.js" as Profiles
 import QtQuick.Controls as Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import QtQuick.Window
 import org.kde.kirigami as Kirigami
 
 Item {
@@ -43,6 +44,11 @@ Item {
     property string cfg_ProfileBStart: "19:00"
     property string cfg_Profiles: ""
     property int cfg_MaxCachedRenders: 20
+    property int cfg_CacheBudgetGiB: 10
+    readonly property bool videoRangeValid: editMode !== "Video"
+        || ((!activeSettings.VideoEndMs || activeSettings.VideoEndMs > activeSettings.VideoStartMs)
+            && (!sourceCheck.info.duration_ms || activeSettings.VideoStartMs < sourceCheck.info.duration_ms))
+    readonly property bool sourceReady: sourceCheck.status === "valid" && videoRangeValid
     readonly property var profiles: Profiles.decode(cfg_Profiles)
     property int editProfile: 0
     readonly property string editMode: activeSettings.Mode || "Image"
@@ -168,8 +174,12 @@ Item {
         for (const profile of next) {
             if (profile.id !== "A" && profile.id !== "B") continue
             const suffix = profile.id === "B" ? "B" : ""
-            for (const name of Object.keys(Profiles.defaults)) root["cfg_" + name + suffix] = name === "RenderStyle" && profile.settings[name] === "classic"
-                ? "headroom" : profile.settings[name]
+            for (const name of Object.keys(Profiles.defaults)) {
+                const propertyName = "cfg_" + name + suffix
+                if (root[propertyName] !== undefined)
+                    root[propertyName] = name === "RenderStyle" && profile.settings[name] === "classic"
+                        ? "headroom" : profile.settings[name]
+            }
             root["cfg_PerceptualLoss" + suffix] = profile.settings.RenderStyle !== "classic"
             root["cfg_Profile" + profile.id + "Start"] = profile.startTime
         }
@@ -178,11 +188,16 @@ Item {
     }
 
     function setProfileSetting(name, value) {
+        updateProfileSettings({[name]: value})
+    }
+
+    function updateProfileSettings(changes) {
         const next = profiles.slice()
         if (!next[editProfile]) return
         const previous = next[editProfile].settings
-        const settings = Object.assign({}, previous, {[name]: value})
-        if (name === "Images") settings.Sources = Object.assign({}, previous.Sources, {[settings.Mode]: value})
+        const settings = Object.assign({}, previous, changes)
+        if (changes.Images !== undefined)
+            settings.Sources = Object.assign({}, previous.Sources, {[settings.Mode]: changes.Images})
         next[editProfile] = Object.assign({}, next[editProfile], {settings: settings})
         storeProfiles(next)
     }
@@ -272,9 +287,14 @@ Item {
         if (!root.setCharacters(characters))
             characterField.text = Array.from(activeSettings.AsciiChars || []).join("")
         syncToConfig()
+        const budgetInput = cacheBudgetSpin.contentItem as TextInput
+        if (budgetInput) {
+            const budget = cacheBudgetSpin.valueFromText(budgetInput.text, cacheBudgetSpin.locale)
+            if (Number.isFinite(budget)) cfg_CacheBudgetGiB = Math.max(1, Math.min(1000, budget))
+        }
         cacheClient.setMaximum()
         Qt.callLater(function() {
-            if (sourceCheck.status === "error" || !renderer.requestSettings.images.length) return
+            if (sourceCheck.status === "error" || !videoRangeValid || !renderer.requestSettings.images.length) return
             if (!renderer.displayDirectory || renderer.displayShortPreview || !renderer.displayMatchesRequest()
                     || renderer.renderState === "error")
                 renderer.start(false)
@@ -473,6 +493,7 @@ Item {
         playbackSettings: ({mode: root.editMode, slideInterval: root.activeSettings.SlideInterval,
             transitionDuration: root.activeSettings.TransitionDuration})
         onAssetsReady: {
+            cacheClient.refresh()
             if (!root.controlsReady || displayShortPreview || !displayMatchesRequest()) return
             if (root.activeSettings.RenderDirectory !== displayDirectory)
                 root.setProfileSetting("RenderDirectory", displayDirectory)
@@ -494,6 +515,9 @@ Item {
         id: cacheClient
         objectName: "cacheClient"
         maximum: root.cfg_MaxCachedRenders
+        gib: root.cfg_CacheBudgetGiB
+        serviceUrl: renderer.serviceUrl
+        Component.onCompleted: Qt.callLater(refresh)
     }
 
     FontMetrics {
@@ -611,6 +635,10 @@ Item {
 
                 clip: true
 
+                property bool actualPixels: false
+                property point panOffset: Qt.point(0, 0)
+
+                onActualPixelsChanged: panOffset = Qt.point(0, 0)
                 function resetPreview() {
                     previewPlayback.reset()
                 }
@@ -635,13 +663,20 @@ Item {
                 AsciiShader {
                     id: previewShader
                     objectName: "previewShader"
-                    anchors.fill: parent
+                    anchors.centerIn: parent
+                    anchors.horizontalCenterOffset: previewContainer.panOffset.x
+                    anchors.verticalCenterOffset: previewContainer.panOffset.y
+                    readonly property var nativeSize: renderer.displayManifest.output_size
+                        || [renderer.physicalWidth, renderer.physicalHeight]
+                    width: previewContainer.actualPixels ? nativeSize[0] / Screen.devicePixelRatio : parent.width
+                    height: previewContainer.actualPixels ? nativeSize[1] / Screen.devicePixelRatio : parent.height
                     // Compose at display resolution before shrinking the glyphs.
                     // Sampling the maps directly at thumbnail size aliases their
                     // coverage and changes the apparent brightness and colors.
-                    outputTextureSize: Qt.size(renderer.physicalWidth, renderer.physicalHeight)
-                    smoothOutput: true
-                    mipmapOutput: true
+                    outputTextureSize: previewContainer.actualPixels ? Qt.size(nativeSize[0], nativeSize[1])
+                        : Qt.size(renderer.physicalWidth, renderer.physicalHeight)
+                    smoothOutput: !previewContainer.actualPixels
+                    mipmapOutput: !previewContainer.actualPixels
 
                     renderDirectory: renderer.displayDirectory
                     visible: !!renderDirectory
@@ -654,6 +689,21 @@ Item {
                     transitionFrame: previewPlayback.transitionFrame
                     transitionFrames: renderer.displayFrameCount
                     loopFrame: previewPlayback.loopFrame
+                }
+
+                DragHandler {
+                    target: null
+                    enabled: previewContainer.actualPixels
+                    property point dragStart: Qt.point(0, 0)
+                    onActiveChanged: if (active) dragStart = previewContainer.panOffset
+                    onActiveTranslationChanged: {
+                        if (!active) return
+                        const x = Math.max(0, (previewShader.width - previewContainer.width) / 2)
+                        const y = Math.max(0, (previewShader.height - previewContainer.height) / 2)
+                        previewContainer.panOffset = Qt.point(
+                            Math.max(-x, Math.min(x, dragStart.x + activeTranslation.x)),
+                            Math.max(-y, Math.min(y, dragStart.y + activeTranslation.y)))
+                    }
                 }
 
                 Controls.Label {
@@ -709,7 +759,14 @@ Item {
                 wrapMode: Text.WordWrap
                 visible: text.length > 0
                 text: sourceCheck.status === "error" ? sourceCheck.message
-                    : root.renderBusy ? renderer.stage
+                    : !root.videoRangeValid ? qsTr("Choose a clip end after the start and a start within the video.")
+                    : root.renderBusy ? (renderer.renderState === "running" && renderer.renderStartedAt
+                        && renderer.progress > 0.05 && renderer.progress < 1
+                        ? qsTr("%1 · about %2 min left").arg(renderer.stage)
+                            .arg(((Date.now() - renderer.renderStartedAt) * (1 - renderer.progress)
+                                / renderer.progress / 60000).toLocaleString(Qt.locale(), "f", 1))
+                        : renderer.stage)
+                    : renderer.stage === "Render cancelled" ? qsTr("Render cancelled.")
                     : renderer.renderState === "error" ? renderer.error
                     : sourceCheck.status === "checking" ? "Checking source…"
                     : renderer.displayShortPreview && root.previewIsCurrent ? "Apply to render the full video."
@@ -720,9 +777,28 @@ Item {
                 Layout.alignment: Qt.AlignRight
 
                 Controls.Button {
+                    objectName: "previewZoom"
+                    text: qsTr("Actual pixels")
+                    checkable: true
+                    checked: previewContainer.actualPixels
+                    visible: previewShader.ready
+                    onToggled: previewContainer.actualPixels = checked
+                    Controls.ToolTip.text: qsTr("Show each rendered pixel at display size. Drag to pan.")
+                    Controls.ToolTip.visible: hovered
+                }
+
+                Controls.Button {
+                    objectName: "cancelRenderButton"
+                    text: qsTr("Cancel")
+                    visible: root.renderBusy
+                    enabled: !!renderer.jobGeneration && !renderer.cancelling && renderer.renderState !== "connecting"
+                    onClicked: renderer.cancelRender()
+                }
+
+                Controls.Button {
                     objectName: "previewChangesButton"
                     text: "Preview changes"
-                    enabled: sourceCheck.status === "valid" && !root.renderBusy
+                    enabled: root.sourceReady && !root.renderBusy
                     onClicked: {
                         if (root.editMode === "Video" && root.previewIsCurrent && renderer.displayDirectory
                                 && !renderer.displayShortPreview) {
@@ -736,7 +812,7 @@ Item {
                 Controls.Button {
                     text: "Rebuild"
                     flat: true
-                    enabled: sourceCheck.status === "valid" && !root.renderBusy
+                    enabled: root.sourceReady && !root.renderBusy
                     Controls.ToolTip.visible: hovered
                     Controls.ToolTip.text: root.editMode === "Video" ? "Re-render the entire video" : "Render again and refresh cached assets"
                     onClicked: renderer.start(true)
@@ -1005,6 +1081,31 @@ Item {
                 Kirigami.FormData.label: "Video"
             }
 
+            RowLayout {
+                visible: root.editMode === "Video"
+                Kirigami.FormData.label: qsTr("Clip range:")
+                Layout.fillWidth: true
+
+                ClipTimeSpinBox {
+                    objectName: "clipStart"
+                    Accessible.name: qsTr("Clip start")
+                    value: Math.round(root.activeSettings.VideoStartMs / 100)
+                    onValueModified: root.setProfileSetting("VideoStartMs", value * 100)
+                }
+
+                Controls.Label { text: qsTr("to") }
+
+                ClipTimeSpinBox {
+                    objectName: "clipEnd"
+                    Accessible.name: qsTr("Clip end")
+                    autoEnd: true
+                    value: Math.round(root.activeSettings.VideoEndMs / 100)
+                    onValueModified: root.setProfileSetting("VideoEndMs", value * 100)
+                }
+
+                Controls.Label { text: qsTr("seconds") }
+            }
+
             Controls.SpinBox {
                 objectName: "frameStrideSpin"
                 visible: root.editMode === "Video"
@@ -1035,13 +1136,37 @@ Item {
                 objectName: "videoWorkEstimate"
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                visible: root.editMode === "Video" && sourceCheck.status === "valid"
+                visible: root.editMode === "Video" && root.sourceReady
                 text: {
-                    const count = Math.ceil(sourceCheck.info.source_frames / root.activeSettings.FrameStride)
+                    const duration = sourceCheck.info.duration_ms
+                    const start = root.activeSettings.VideoStartMs
+                    const end = Math.min(duration, root.activeSettings.VideoEndMs || duration)
+                    const frames = sourceCheck.info.source_frames
+                    if (!duration || !frames)
+                        return qsTr("Frame count and size are available once the renderer reads the timeline.")
+                    const count = Math.max(1, Math.ceil(frames * (end - start) / duration
+                        / root.activeSettings.FrameStride))
                     const prepared = count + Math.max(0, count - 1) * root.activeSettings.VideoTransitionFrames
-                    const seconds = (sourceCheck.info.duration_ms / 1000).toLocaleString(Qt.locale(), "f", 1)
-                    return qsTr("The full render will optimize %1 source frames and play %2 frames over %3 s.")
-                        .arg(count).arg(prepared).arg(seconds)
+                    const seconds = ((end - start) / 1000).toLocaleString(Qt.locale(), "f", 1)
+                    const columns = [180, 120, 80, 240, 320][root.activeSettings.Detail]
+                    const width = Math.max(1, renderer.physicalWidth)
+                    const cell = Math.max(2, Math.min(127, Math.round(width / columns)))
+                    const cells = Math.ceil(width / cell) * Math.ceil(renderer.physicalHeight / (2 * cell))
+                    const block = 4096
+                    const frameBytes = (Math.ceil(3 * cells / block) * 2 + 1) * block
+                    const storage = (prepared * frameBytes / (1024 * 1024)).toLocaleString(Qt.locale(), "f", 1)
+                    const estimate = qsTr("About %1 source frames → %2 frames over %3 s. Allow roughly %4 MiB on disk.")
+                        .arg(count).arg(prepared).arg(seconds).arg(storage)
+                    const last = renderer.displaySettings
+                    const timing = renderer.displayManifest.video?.solve_seconds_per_sample
+                    if (timing && last.style === renderer.requestSettings.style
+                            && last.perceptual_loss === renderer.requestSettings.perceptual_loss
+                            && last.detail === renderer.requestSettings.detail
+                            && last.chars === renderer.requestSettings.chars
+                            && JSON.stringify(last.size) === JSON.stringify([renderer.physicalWidth, renderer.physicalHeight]))
+                        return estimate + " " + qsTr("Estimated solve time %1 min.")
+                            .arg((count * timing / 60).toLocaleString(Qt.locale(), "f", 1))
+                    return estimate + " " + qsTr("Render a preview to estimate solve time.")
                 }
             }
 
@@ -1049,7 +1174,7 @@ Item {
                 visible: root.editMode === "Video"
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: "Preview renders the first three seconds. Playback loops without audio."
+                text: qsTr("Preview renders up to three seconds from the clip start. Playback loops without audio.")
             }
 
             Kirigami.Separator {
@@ -1074,6 +1199,12 @@ Item {
                 }
             }
 
+            StyleSample {
+                visible: root.editMode !== "Archive"
+                Layout.fillWidth: true
+                style: root.activeSettings.RenderStyle
+            }
+
             Controls.CheckBox {
                 visible: root.editMode !== "Archive"
                 id: invertInkCheck
@@ -1095,6 +1226,27 @@ Item {
                 visible: root.editMode !== "Archive"
                 Kirigami.FormData.isSection: true
                 Kirigami.FormData.label: "Appearance"
+            }
+
+            Controls.ComboBox {
+                objectName: "cropMode"
+                visible: root.editMode !== "Archive"
+                Kirigami.FormData.label: qsTr("Framing:")
+                Layout.fillWidth: true
+                model: [qsTr("Fill screen"), qsTr("Fit entire source")]
+                currentIndex: root.activeSettings.Crop === "fit" ? 1 : 0
+                onActivated: index => root.setProfileSetting("Crop", index === 1 ? "fit" : "fill")
+            }
+
+            CropEditor {
+                visible: root.editMode !== "Archive" && root.activeSettings.Crop === "fill"
+                    && root.editImages.length > 0
+                Layout.fillWidth: true
+                source: root.editMode === "Video" ? "" : root.toFileUrl(root.editImages[0])
+                outputAspect: renderer.physicalWidth / Math.max(1, renderer.physicalHeight)
+                focusX: root.activeSettings.FocusX
+                focusY: root.activeSettings.FocusY
+                onFocusPicked: (x, y) => root.updateProfileSettings({FocusX: x, FocusY: y})
             }
 
             Controls.ComboBox {
@@ -1500,6 +1652,20 @@ Item {
                 }
             }
 
+            Controls.SpinBox {
+                id: cacheBudgetSpin
+                objectName: "cacheBudgetSpin"
+                Kirigami.FormData.label: qsTr("Disk budget (GiB):")
+                from: 1
+                to: 1000
+                editable: true
+                value: root.cfg_CacheBudgetGiB
+                onValueModified: {
+                    root.cfg_CacheBudgetGiB = value
+                    root.configurationChanged()
+                }
+            }
+
             Controls.Button {
                 objectName: "clearCacheButton"
                 Kirigami.FormData.label: ""
@@ -1512,7 +1678,10 @@ Item {
             Controls.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: cacheClient.message || "In-use renders stay available until replaced."
+                text: cacheClient.message || (cacheClient.bytes < 0
+                    ? qsTr("In-use renders stay available until replaced.")
+                    : qsTr("%1 GiB used. In-use renders can exceed the budget.")
+                        .arg((cacheClient.bytes / (1024 * 1024 * 1024)).toLocaleString(Qt.locale(), "f", 2)))
             }
         }
     }

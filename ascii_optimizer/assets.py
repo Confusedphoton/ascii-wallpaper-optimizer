@@ -219,7 +219,8 @@ def save_metadata(size: tuple[int, int], cell: tuple[int, int], count: int, path
     Image.fromarray(pixels, "RGB").save(path)
 
 
-def load_target(path: Path, size: tuple[int, int], crop: str, grayscale: bool) -> np.ndarray:
+def load_target(path: Path, size: tuple[int, int], crop: str, grayscale: bool,
+                *, focus: tuple[float, float] = (0.5, 0.5)) -> np.ndarray:
     width, height = size
     with Image.open(path) as original:
         source = ImageOps.exif_transpose(original)
@@ -237,7 +238,15 @@ def load_target(path: Path, size: tuple[int, int], crop: str, grayscale: bool) -
         else:
             source = source.convert("RGB")
         if crop == "fill":
-            source = ImageOps.fit(source, size, method=Image.Resampling.LANCZOS)
+            scale = max(width / source.width, height / source.height)
+            crop_width, crop_height = width / scale, height / scale
+            excess_x = max(0.0, source.width - crop_width)
+            excess_y = max(0.0, source.height - crop_height)
+            left = min(excess_x, max(0.0, focus[0] * source.width - crop_width / 2))
+            top = min(excess_y, max(0.0, focus[1] * source.height - crop_height / 2))
+            source = source.resize(size, Image.Resampling.LANCZOS,
+                                   box=(left, top, min(source.width, left + crop_width),
+                                        min(source.height, top + crop_height)))
         elif crop == "fit":
             source.thumbnail(size, Image.Resampling.LANCZOS)
             canvas = Image.new("RGB", size)

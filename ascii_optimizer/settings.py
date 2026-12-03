@@ -125,6 +125,10 @@ def normalize_options(raw: Mapping) -> dict:
     if input_format != "video":
         for name in VIDEO_OPTIONS:
             options[name] = OPTION_DEFAULTS[name]
+    if options["video_end_ms"] and options["video_end_ms"] <= options["video_start_ms"]:
+        raise ValueError("Clip end must be after clip start")
+    if options["crop"] == "fit":
+        options.update(focus_x=0.5, focus_y=0.5)
     if style != "flow":
         for name in FLOW_OPTIONS:
             options[name] = OPTION_DEFAULTS[name]

@@ -122,8 +122,9 @@ def test_cli_video_default_has_no_interpolated_frames_and_reuses_complete_render
     assert manifest["image_count"] == 1
     assert manifest["loops"] == {}
     assert manifest["signature"]["video_transition_frames"] == 0
-    assert manifest["video"] == {"path": "video", "frame_count": 5,
-                                 "duration_ms": 1250.0, "frame_duration_ms": 250.0}
+    assert manifest["video"]["frame_count"] == 5
+    assert manifest["video"]["duration_ms"] == 1250
+    assert manifest["video"]["frame_duration_ms"] == 250
     assert len(targets) == 5
     assert all(target() is None for target in targets)
     assert (args.output / "stills/0000/preview.png").is_file()
@@ -153,13 +154,47 @@ def test_cli_video_subsamples_and_interpolates_exactly_without_loop_seam(video_b
     cli.build(args)
     manifest = json.loads((args.output / "manifest.json").read_text())
     assert len(targets) == 2
-    assert manifest["video"] == {"path": "video", "frame_count": 4, "duration_ms": 1250.0,
-                                 "frame_durations_ms": [250.0, 250.0, 250.0, 500.0]}
+    assert manifest["video"]["frame_count"] == 4
+    assert manifest["video"]["duration_ms"] == 1250
+    assert manifest["video"]["frame_durations_ms"] == [250, 250, 250, 500]
     assert len(list((args.output / "video").iterdir())) == 4
     for index in range(4):
         persisted = cli._load_grid(args.output / "video" / f"{index:04d}")
         np.testing.assert_allclose(persisted.background,
                                    manifest["background_labs"][f"video/{index:04d}"])
+
+
+def test_video_clip_range_holds_the_source_frame_at_the_cut_and_reuses_it(video_batch):
+    arguments, targets, _ = video_batch
+    excerpt = arguments("--video-start-ms", "400", "--video-end-ms", "920",
+                        "--video-preview-ms", "300", "--frame-stride", "2")
+    cli.build(excerpt)
+    short = json.loads((excerpt.output / "manifest.json").read_text())["video"]
+    assert short["duration_ms"] == 300
+    assert short["frame_count"] == 1
+    assert short["first_source_frame"] == 1
+    color = cli._load_grid(excerpt.output / "video/0000").color[0, 0]
+    np.testing.assert_allclose(color, srgb_to_oklab(np.array([70, 35, 40]) / 255), atol=0.004)
+
+    full = arguments("--video-start-ms", "400", "--video-end-ms", "920", "--frame-stride", "2")
+    cli.build(full)
+    complete = json.loads((full.output / "manifest.json").read_text())["video"]
+    assert complete["frame_durations_ms"] == [350, 170]
+    assert len(targets) == 2
+
+
+def test_bounded_probe_preserves_real_variable_frame_timestamps(clip, tmp_path):
+    variable = tmp_path / "variable.mkv"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-stream_loop", "9", "-i", str(clip),
+        "-vf", "settb=1/4,setpts=N+floor(N/2)", "-fps_mode", "passthrough",
+        "-c:v", "ffv1", str(variable),
+    ], check=True, capture_output=True)
+    full = video.probe_video(variable)
+    excerpt = video.probe_video(variable, until_ms=3000)
+    assert len(excerpt.frame_times_ms) < len(full.frame_times_ms)
+    assert full.frame_times_ms[:5] == pytest.approx((0, 250, 750, 1000, 1500))
+    assert excerpt.prefix(3000) == full.prefix(3000)
 
 
 def test_single_interpolated_frame_can_skip_long_glyph_paths(video_batch):

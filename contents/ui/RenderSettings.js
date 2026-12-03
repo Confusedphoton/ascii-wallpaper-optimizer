@@ -13,6 +13,7 @@ function request(images, settings) {
     const style = setting("renderStyle", "RenderStyle")
     const mode = setting("mode", "Mode")
     const inputFormat = mode === "Video" ? "video" : mode === "Archive" ? "archive" : "images"
+    const crop = setting("crop", "Crop")
     const animated = inputFormat === "images" && style === "flow"
         && !!setting("flowAnimated", "FlowAnimated")
     const stroke = style === "stroke"
@@ -22,6 +23,11 @@ function request(images, settings) {
         input_format: inputFormat,
         frame_stride: setting("frameStride", "FrameStride"),
         video_transition_frames: setting("videoTransitionFrames", "VideoTransitionFrames"),
+        video_start_ms: inputFormat === "video" ? setting("videoStartMs", "VideoStartMs") : 0,
+        video_end_ms: inputFormat === "video" ? setting("videoEndMs", "VideoEndMs") : 0,
+        crop: crop,
+        focus_x: crop === "fill" ? setting("focusX", "FocusX") : 0.5,
+        focus_y: crop === "fill" ? setting("focusY", "FocusY") : 0.5,
         font: setting("fontFamily", "FontFamily"),
         chars: Array.from(characters).map((glyph, index) => index === 0 && glyph === "\\s" ? " " : glyph).join(""),
         detail: setting("detail", "Detail"),

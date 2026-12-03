@@ -33,6 +33,13 @@ TestCase {
 
         verify(preview.enabled)
         verify(count.text.includes("40 source frames") && count.text.includes("79 frames"))
+        item.setProfileSetting("VideoStartMs", 1000)
+        item.setProfileSetting("VideoEndMs", 500)
+        tryCompare(preview, "enabled", false)
+        item.setProfileSetting("VideoEndMs", 3500)
+        item.setProfileSetting("FocusX", 0.25)
+        tryCompare(preview, "enabled", true)
+        verify(count.text.includes("25 source frames") && count.text.includes("49 frames"))
         preview.clicked()
         const client = findChild(item, "renderClient")
         tryCompare(client, "displayGeneration", "excerpt", 3000)

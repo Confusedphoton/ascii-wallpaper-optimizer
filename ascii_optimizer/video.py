@@ -7,7 +7,7 @@ import math
 import shutil
 import subprocess
 import tempfile
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -49,26 +49,53 @@ def _number(value) -> float | None:
     return result if math.isfinite(result) else None
 
 
-def probe_video(source: Path) -> VideoInfo:
-    """Read timing metadata, without keeping decoded source images in memory."""
+def _probe_metadata(source: Path, *, frames: bool, until_ms: int = 0) -> dict:
     _executable("ffmpeg")
-    command = [_executable("ffprobe"), "-v", "error", "-select_streams", "V:0",
-               "-show_frames", "-show_streams", "-show_format", "-show_entries",
-               "stream=avg_frame_rate,r_frame_rate,duration:format=duration,format_name:"
-               "frame=best_effort_timestamp_time,pkt_duration_time,duration_time",
-               "-of", "json", str(source)]
-    result = subprocess.run(command, capture_output=True, text=True)
+    command = [_executable("ffprobe"), "-v", "error", "-select_streams", "V:0"]
+    if until_ms:
+        # Read ahead for decoder reordering and the frame that crosses the limit.
+        command.extend(("-read_intervals", f"%+{until_ms / 1000 + 2}"))
+    if frames:
+        command.append("-show_frames")
+    command.extend(("-show_streams", "-show_format", "-show_entries",
+                    "stream=avg_frame_rate,r_frame_rate,duration,nb_frames:"
+                    "format=duration,format_name:"
+                    "frame=best_effort_timestamp_time,pkt_duration_time,duration_time",
+                    "-of", "json", str(source)))
+    result = subprocess.run(command, capture_output=True, text=True, timeout=60 if not frames else None)
     if result.returncode:
         raise ValueError(f"Could not read video: {result.stderr.strip() or source}")
     try:
         metadata = json.loads(result.stdout)
-        stream = metadata["streams"][0]
-        frames = metadata.get("frames", [])
+        metadata["streams"][0]
     except (ValueError, KeyError, IndexError, TypeError):
         raise ValueError("Input does not contain a readable video stream") from None
     source_format = metadata.get("format", {}).get("format_name", "")
     if source_format in ("image2", "image2pipe") or source_format.endswith("_pipe"):
         raise ValueError("Choose a video or an animated image for Video mode.")
+    return metadata
+
+
+def inspect_video(source: Path) -> dict:
+    metadata = _probe_metadata(source, frames=False)
+    stream = metadata["streams"][0]
+    duration = _number(stream.get("duration")) or _number(metadata.get("format", {}).get("duration"))
+    count = _number(stream.get("nb_frames"))
+    estimated = count is None
+    if estimated and duration:
+        try:
+            count = duration * float(Fraction(stream.get("avg_frame_rate", "0/1")))
+        except (ValueError, ZeroDivisionError, OverflowError):
+            pass
+    return {"source_frames": max(1, round(count)) if count and math.isfinite(count) else None,
+            "duration_ms": duration * 1000 if duration else None, "estimated": estimated}
+
+
+def probe_video(source: Path, *, until_ms: int = 0) -> VideoInfo:
+    """Read timing metadata, without keeping decoded source images in memory."""
+    metadata = _probe_metadata(source, frames=True, until_ms=until_ms)
+    stream = metadata["streams"][0]
+    frames = metadata.get("frames", [])
     if not frames:
         raise ValueError("Input video contains no decodable frames")
     try:
@@ -106,7 +133,23 @@ def probe_video(source: Path) -> VideoInfo:
         if tail_ms is None or tail_ms <= 0:
             raise ValueError("Could not determine video duration")
         duration_ms = times[-1] + tail_ms
+    if until_ms and times[-1] < until_ms and duration_ms > times[-1] + (tail_ms or 0) + 1:
+        # An unusual timestamp gap can exhaust the probe interval before we
+        # have covered the requested window. Fall back to the exact timeline.
+        return probe_video(source)
+    if until_ms and times[-1] >= until_ms:
+        duration_ms = max(duration_ms, until_ms)
     return VideoInfo(times, duration_ms)
+
+
+def clip_window(info: VideoInfo, start: int, end: int) -> tuple[int, VideoInfo]:
+    stop = min(end, info.duration_ms) if end else info.duration_ms
+    if stop <= start:
+        raise ValueError("Clip start must be before the end of the video")
+    first = max(0, bisect_right(info.frame_times_ms, start) - 1)
+    last = bisect_left(info.frame_times_ms, stop)
+    times = (0.0, *(time - start for time in info.frame_times_ms[first + 1:last]))
+    return first, VideoInfo(times, stop - start)
 
 
 def frame_durations(info: VideoInfo, stride: int, transition_frames: int) -> list[float]:
@@ -122,13 +165,15 @@ def frame_durations(info: VideoInfo, stride: int, transition_frames: int) -> lis
 
 
 def decode_frames(source: Path, size: tuple[int, int], crop: str,
-                  grayscale: bool, stride: int, *, limit: int | None = None) -> Iterator[np.ndarray]:
+                  grayscale: bool, stride: int, *, limit: int | None = None,
+                  first: int = 0, focus: tuple[float, float] = (0.5, 0.5)) -> Iterator[np.ndarray]:
     """Yield sampled RGB targets; FFmpeg's pipe bounds decoded-frame memory."""
     width, height = size
-    filters = [f"select=not(mod(n\\,{stride}))"]
+    filters = [f"select=gte(n\\,{first})*not(mod(n-{first}\\,{stride}))"]
     if crop == "fill":
         filters.extend([f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos",
-                        f"crop={width}:{height}"])
+                        f"crop={width}:{height}:max(0\\,min(iw-ow\\,iw*{focus[0]}-ow/2)):"
+                        f"max(0\\,min(ih-oh\\,ih*{focus[1]}-oh/2)):exact=1"])
     elif crop == "fit":
         filters.extend([f"scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos",
                         f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"])
