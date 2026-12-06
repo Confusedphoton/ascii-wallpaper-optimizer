@@ -124,6 +124,13 @@ class WindowsDesktop:
               or self.api.FindWindowW("Progman", None) != self.progman):
             self.attach(view)
 
+    def yield_focus(self):
+        # attach() positions windows with SWP_NOACTIVATE, so nothing takes focus here.
+        pass
+
+    def reveal(self):
+        pass
+
 
 class MacDesktop:
     """A click-through NSWindow above the wallpaper and below desktop icons."""
@@ -156,6 +163,21 @@ class MacDesktop:
     def refresh(self, view):
         # Reapply after Space changes and Qt recreating a native surface.
         self.attach(view)
+
+    def yield_focus(self):
+        """Hand focus back to the previous app after Qt shows a wallpaper window.
+
+        Qt activates the application whenever it shows a window, even one that
+        does not accept focus. Hiding the app returns activation to whatever was
+        frontmost; the wallpaper windows set canHide=False, so they stay up.
+        """
+        # Unconditional: the activation is still in flight when this runs, so
+        # isActive() is not yet true, and hiding first also cancels it.
+        self.appkit.NSApplication.sharedApplication().hide_(None)
+
+    def reveal(self):
+        """Undo yield_focus before showing the controls window."""
+        self.appkit.NSApplication.sharedApplication().unhide_(None)
 
 
 def desktop_host():

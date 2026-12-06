@@ -75,6 +75,15 @@ def main() -> int:
         from PySide6.QtWidgets import QApplication
     except ImportError:
         parser.exit(1, "Desktop support requires: python -m pip install -e '.[desktop]'\n")
+    if sys.platform == "darwin" and not args.windowed:
+        # Become a menu-bar app before Qt finishes launching; Qt activates any
+        # regular app launched from a terminal, which would steal focus at login.
+        try:
+            import AppKit
+            AppKit.NSApplication.sharedApplication().setActivationPolicy_(
+                AppKit.NSApplicationActivationPolicyAccessory)
+        except ImportError:
+            pass  # MacDesktop reports the missing desktop extra clearly.
     # Keep Qt's switches separate from renderer switches.
     app = QApplication([sys.argv[0]])
     app.setApplicationName("ASCII Wallpaper")
@@ -245,6 +254,8 @@ def DesktopController(app, args, player):
                 self.show_panel()
 
         def show_panel(self):
+            if self.host:
+                self.host.reveal()
             self.panel.show()
             self.panel.raise_()
             self.panel.activateWindow()
@@ -310,6 +321,13 @@ def DesktopController(app, args, player):
                 view.visibleChanged.connect(lambda visible: self.show_panel()
                     if not visible and not self.closed and not self.rebuilding else None)
             self.rebuilding = False
+            if self.host and not self.windowed:
+                # Showing a window activates the app; a wallpaper must not keep focus.
+                QTimer.singleShot(0, self.yield_focus)
+
+        def yield_focus(self):
+            if self.host and not self.windowed and not self.panel.isVisible():
+                self.host.yield_focus()
 
         def displays_changed(self):
             try:
