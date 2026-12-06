@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 
 RENDER_MODULES = (
-    "assets.py", "cli.py", "defaults.py", "optimizer.py", "settings.py",
+    "assets.py", "fonts.py", "cli.py", "defaults.py", "optimizer.py", "settings.py",
     "stroke_graph.py", "tone.py", "transition.py", "perceptual.py", "flow.py",
     "flow_playback.py", "video.py", "archive.py", "revision.py",
     "renderers/__init__.py", "renderers/headroom.py",

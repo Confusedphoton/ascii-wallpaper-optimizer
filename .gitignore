@@ -7,4 +7,5 @@ __pycache__/
 rendered/
 screenshots/test_image.png
 dist/
+build/
 contents/ui/shaders/*.qsb

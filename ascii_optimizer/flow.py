@@ -147,6 +147,10 @@ class FlowSimulation:
 @torch.no_grad()
 def prepare_flow(source: np.ndarray, cell: tuple[int, int], *, seed=0,
                  eddies=DEFAULT_FLOW_EDDIES, scale=DEFAULT_FLOW_SCALE, device="cpu") -> FlowSimulation:
+    # Keep complex FFT simulation on CPU for the experimental MPS path. Glyph
+    # and color optimization still run on the selected Apple GPU.
+    if torch.device(device).type == "mps":
+        device = "cpu"
     eddies = finite_float(eddies, "flow_eddies", 0, 2)
     scale = finite_float(scale, "flow_scale", 1, 24)
     ch, cw = cell
@@ -242,6 +246,7 @@ def simulate_flow_loop(source, cell, *, frames=120, seed=0, eddies=DEFAULT_FLOW_
         raise ValueError("Flow clips need 4 to 720 frames")
     simulation = prepare_flow(source, cell, seed=seed, eddies=eddies, scale=scale, device=device)
     simulation.advance(96, animated=True)
+    device = simulation.velocity.device
     period = 48.0
     substeps = max(1, math.ceil(period / frames / 0.4))
     dt = period / frames / substeps

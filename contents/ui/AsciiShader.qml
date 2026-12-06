@@ -57,7 +57,7 @@ Item {
     Component.onCompleted: refresh.restart()
 
     function descriptor(current, next, index) {
-        const directory = String(renderDirectory || "").trim().replace(/\/$/, "")
+        const directory = String(renderDirectory || "").trim().replace(/\\/g, "/").replace(/\/$/, "")
         let path = "stills/" + String(current).padStart(4, "0")
         const video = manifest.schema_version === 3 && manifest.video && manifest.video.path === "video"
             && manifest.video.frame_count >= 1 ? manifest.video : null
@@ -74,9 +74,19 @@ Item {
         }
         const version = generation || String(manifest.generation || directory)
         return {key: directory + "/" + path + "?v=" + version,
-            url: "file://" + directory.split("/").map(encodeURIComponent).join("/"),
+            url: localFileUrl(directory),
             generation: version, path: path, manifest: manifest,
             imageCount: Math.max(1, Number(manifest.image_count) || imageCount), frameCount: frameCount}
+    }
+
+    function localFileUrl(directory) {
+        // Preserve a Windows drive separator and UNC authority, and encode
+        // spaces, #, %, and non-ASCII names exactly once on every platform.
+        if (/^[A-Za-z]:\//.test(directory))
+            return "file:///" + directory.slice(0, 2) + directory.slice(2).split("/").map(encodeURIComponent).join("/")
+        if (directory.startsWith("//"))
+            return "file://" + directory.slice(2).split("/").map(encodeURIComponent).join("/")
+        return "file://" + directory.split("/").map(encodeURIComponent).join("/")
     }
 
     function updateFrame() {
@@ -142,7 +152,7 @@ Item {
             if (loop) {
                 upcoming = descriptor(currentIndex, currentIndex, 0)
                 upcoming.path = loop.path + "/" + String((loopFrame + 1) % loop.frame_count).padStart(4, "0")
-                upcoming.key = String(renderDirectory).replace(/\/$/, "") + "/" + upcoming.path + "?v=" + upcoming.generation
+                upcoming.key = String(renderDirectory).replace(/\\/g, "/").replace(/\/$/, "") + "/" + upcoming.path + "?v=" + upcoming.generation
             }
         } else if (currentIndex !== nextIndex && frameIndex < frameCount - 1)
             upcoming = descriptor(currentIndex, nextIndex, frameIndex + 1)

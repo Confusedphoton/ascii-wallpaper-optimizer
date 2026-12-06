@@ -1050,7 +1050,9 @@ def solve(image_srgb: np.ndarray, masks_np: np.ndarray, *, seed: int = 0,
         return sdf_to_mask(sdf_bank[glyph_ids], None if w is None else w[:, None], spread=sdf_spread)
 
     def score_terms(frame_value, chosen_masks, chosen_color, chosen_glyph, components=None):
-        score = frame_value.double()
+        # MPS cannot represent float64. Keep the scalar score on-device in
+        # float32 there; retain the existing precision on CPU/CUDA/ROCm.
+        score = frame_value if frame_value.device.type == "mps" else frame_value.double()
 
         def add(name, value):
             nonlocal score

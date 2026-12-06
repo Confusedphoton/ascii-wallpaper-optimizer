@@ -1,0 +1,4 @@
+include contents/ui/AsciiFrame.qml contents/ui/AsciiShader.qml
+include contents/ui/PlaybackController.qml contents/ui/SlideshowPlayer.qml contents/ui/FlowLoopPlayer.qml
+include contents/ui/shaders/*.vert contents/ui/shaders/*.frag
+recursive-include ascii_optimizer/desktop_ui *.qml

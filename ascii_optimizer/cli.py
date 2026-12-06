@@ -1016,7 +1016,10 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--structure-dither", type=float, help=argparse.SUPPRESS)
     parser.add_argument("--background", default=d["background"], help="auto or a fixed #RRGGBB color")
     parser.add_argument("--seed", type=int, default=d["seed"])
-    parser.add_argument("--device", default="auto", help="auto, cpu, or cuda (also used for ROCm)")
+    device = parser.add_mutually_exclusive_group()
+    device.add_argument("--device", default="auto", help="auto, cpu, cuda (also used for ROCm), or experimental mps")
+    device.add_argument("--use-mps", dest="device", action="store_const", const="mps",
+                        help="Opt into experimental Apple Metal/MPS solving; auto keeps CPU as the Mac default")
     parser.add_argument("--transition-workers", type=int,
                         default=os.environ.get("ASCII_WALLPAPER_TRANSITION_WORKERS", "2"),
                         help="Concurrent transition pairs (default: 2; use 1 for lower memory use)")

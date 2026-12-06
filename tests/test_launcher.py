@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import subprocess
 
 import pytest
 
@@ -34,3 +35,8 @@ def test_missing_wrapper_fails_before_loading_gpu_runtime(devices, monkeypatch):
     monkeypatch.setattr(launcher.shutil, "which", lambda _: None)
     with pytest.raises(RuntimeError, match="Install bubblewrap"):
         launcher.numerical_command(["-m", "ascii_optimizer.cli"])
+
+
+def test_numerical_child_exit_code_reaches_the_caller():
+    result = subprocess.run([sys.executable, "-m", "ascii_optimizer.launcher", "-c", "raise SystemExit(17)"])
+    assert result.returncode == 17

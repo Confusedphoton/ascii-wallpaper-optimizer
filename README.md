@@ -1,10 +1,19 @@
 # ASCII Wallpaper Optimizer
 
+**Windows and macOS are technically supported through the standalone desktop
+app, but both remain experimental and do not carry the same stability
+guarantees as KDE Plasma.** Native desktop integration and feature parity are
+still being validated. See [installation, usage, and current limits](docs/desktop-prototype.md).
+
+On compatible Macs, `--use-mps` opts into experimental Apple Metal GPU solving.
+CPU remains the default; MPS may encounter unsupported operations or produce
+different numerical results. See [MPS setup and usage](docs/desktop-prototype.md#experimental-apple-mps-solving).
+
 This fork of [ASCII Wallpaper](https://gitlab.com/Korvexx/ascii-wallpaper) renders KDE Plasma wallpapers with an offline numerical optimizer. It chooses font glyphs and their foreground colors by scoring the actual rendered pixels, including structure across character cells. Slideshow transitions walk glyph paths or transport content across the grid with earth mover matching, interpolating the saved key-frame colors in OKLab. One character occupies each cell at every instant.
 
 The Plasma package displays prepared assets. A small local service renders changed settings when you select **Apply** or **OK**. **Preview changes** lets you try settings before applying them. It runs PyTorch in a separate process, so opening wallpaper settings does not load the numerical runtime into Plasma. Rendering can take time, especially with a dense grid or a slideshow. PyTorch can run the solve on a CPU, an NVIDIA CUDA GPU, or an AMD ROCm GPU.
 
-## Install and prepare a wallpaper
+## Install and prepare a Plasma wallpaper
 
 Install the Python renderer in a virtual environment, then install the Plasma package and user render service. The setup command checks Linux PCI display devices, selects ROCm PyTorch for AMD GPUs, and asks `uv` to select a compatible CUDA build for NVIDIA GPUs. It selects CPU PyTorch if it finds neither. After installation it verifies a computation and backpropagation on the selected device:
 
@@ -123,6 +132,7 @@ Slideshow archives use the profile's slide interval and transition time; video a
 - Normal headroom renders return the raw Adam terminal, without post-optimization noise or color polish. `--dither` affects classic headroom and is accepted for compatibility in perceptual headroom. `--gradient-loss-strength` controls Sobel edge matching in displayed OKLab (default `1.5` for headroom, `0` for Stroke graph). `--glyph-luminance-bonus` favors lighter ink with a reward that tapers near white (default `0.12`, adjustable through `0.5` for headroom); its chrominance correction is automatically enabled whenever the bonus is nonzero. `--glyph-entropy-strength` rewards frame-wide glyph variety (default `0.01`, adjustable from `0` to `0.1`); the GUI exposes it as a Glyph Variety slider for each profile. These strengths are unavailable for Stroke graph. Setting a strength to `0` disables that feature. `--seed` makes the result reproducible.
 - `--background auto` uses one dark color derived from the image; `--background '#202028'` fixes the displayed color, precompensated for the display transform and ink polarity. Plasma offers the same modes and a color picker. Every still and transition frame has one uniform background color. Ink and backgrounds are constrained to the saved RGB8 palette; previews compose those exact saved colors.
 - `--steps` trades still rendering time for search quality. The headroom optimizer considers every configured glyph in every cell; the legacy `--candidates` and `--transition-steps` arguments are accepted but ignored. Transition colors interpolate directly between saved key frames. A larger character set increases solver memory use. `--device auto` (default) selects an available GPU; `--device cpu` works without a GPU; `--device cuda` uses a supported NVIDIA CUDA or AMD ROCm PyTorch installation. The CLI and service journal report the selected device and PyTorch build.
+- `--use-mps` explicitly selects experimental Apple Metal/MPS solving on a compatible Mac (`--device mps` is equivalent). It is never selected by `--device auto`. MPS uses float32 scoring and CPU flow simulation; other unsupported operations may still fail. Retry without the flag or with `--device cpu` for the CPU path. GPU solving and GPU wallpaper playback are separate.
 - `--transition-workers` runs independent slideshow pairs concurrently (default `2`). Frames within each pair retain their ordered glyph paths; color interpolation requires no GPU solve. Use `1` to reduce memory use, or increase it when memory allows; changing worker count does not invalidate cached assets. Set `ASCII_WALLPAPER_TRANSITION_WORKERS` in the service's environment to override its default.
 - `--transition-type glyph-path` (default) morphs characters in place. `--transition-type earth-mover` matches content between stills and moves glyphs across the grid. Choose **Earth mover** under **Transition Type** in slideshow settings. More frames and a lower spatial stagger make traveling content easier to follow.
 - `--transition-pace` chooses linear, ease-in, ease-out, or ease-in-out progress between stills. `--transition-field` chooses blue-noise, ripple, spiral, directional, edge, or salience timing across cells; `--transition-spread` controls how far apart cells begin changing. Wallpaper settings also control the playback duration in milliseconds. Increase transition frames if the selected endpoints need more steps to traverse their glyph paths.

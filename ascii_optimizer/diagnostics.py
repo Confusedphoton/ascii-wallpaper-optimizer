@@ -47,10 +47,11 @@ class SolverTrace:
     def register_geometry(self, masks, horizontal, vertical):
         # Zero halos measure changes to edges across cell boundaries too. These
         # are linear encoded-OKLab diagnostics, not displayed/gamut-aware losses.
-        pixels = masks.flatten(1).double()
+        dtype = torch.float32 if masks.device.type == "mps" else torch.float64
+        pixels = masks.flatten(1).to(dtype=dtype)
         padded = torch.nn.functional.pad(masks[:, None], (2, 2, 2, 2))
-        gx = torch.nn.functional.conv2d(padded, horizontal[:1]).flatten(1).double()
-        gy = torch.nn.functional.conv2d(padded, vertical[:1]).flatten(1).double()
+        gx = torch.nn.functional.conv2d(padded, horizontal[:1]).flatten(1).to(dtype=dtype)
+        gy = torch.nn.functional.conv2d(padded, vertical[:1]).flatten(1).to(dtype=dtype)
         self.register(pixel_gram=pixels @ pixels.T / pixels.shape[1],
                       edge_gram=(gx @ gx.T + gy @ gy.T) / gx.shape[1])
 

@@ -33,6 +33,12 @@ def _exec(arguments: list[str]) -> None:
         command = numerical_command(arguments)
     except RuntimeError as error:
         raise SystemExit(str(error)) from None
+    if sys.platform == "win32":
+        # Windows CRT exec does not preserve the process identity like POSIX
+        # exec. Keep this parent alive so cancellation can find the whole
+        # decoder tree, and propagate the numerical child's actual exit code.
+        import subprocess
+        raise SystemExit(subprocess.call(command))
     os.execvp(command[0], command)
 
 

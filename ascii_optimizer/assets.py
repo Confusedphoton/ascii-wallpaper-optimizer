@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from io import BytesIO
 import math
-import subprocess
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageCms, ImageDraw, ImageFont, ImageOps
+
+from .fonts import resolve_font
 
 from .defaults import (
     DEFAULT_SDF_MIN_SPREAD,
@@ -27,20 +28,6 @@ def cell_for_display(size: tuple[int, int], detail: int) -> tuple[int, int]:
     target_columns = DETAIL_COLUMNS[detail]
     width = min(127, max(2, round(size[0] / target_columns)))
     return width, width * 2
-
-
-def resolve_font(name: str) -> Path:
-    candidate = Path(name).expanduser()
-    if candidate.is_file():
-        return candidate.resolve()
-    result = subprocess.run(
-        ["fc-match", "-f", "%{file}", name],
-        check=True, capture_output=True, text=True,
-    )
-    path = Path(result.stdout.strip())
-    if not path.is_file():
-        raise ValueError(f"Could not find font: {name}")
-    return path.resolve()
 
 
 def sdf_spread_for_cell(cell: tuple[int, int]) -> float:

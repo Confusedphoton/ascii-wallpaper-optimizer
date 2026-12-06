@@ -12,7 +12,6 @@ import os
 import queue
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import threading
@@ -28,6 +27,8 @@ from . import __version__
 from .defaults import BOOL_OPTIONS, PERCEPTUAL_WEIGHTS, SIGNATURE_OPTION_NAMES, ppd_for_width
 from .revision import render_revision
 from .settings import CLI_VALUE_OPTION_NAMES, VIDEO_PLAYBACK_OPTIONS, normalize_options, validate_size
+from .fonts import resolve_font
+from .process_control import process_group_options, terminate_process_tree
 
 PORT = 48741
 ADDRESS = "127.0.0.1"
@@ -191,13 +192,7 @@ def _validated_request(raw: dict) -> dict:
     options = normalize_options(raw)
     hint = validate_size(raw.get("size", [1920, 1080]), 16384)
     size = validate_size(_screen_size(str(raw.get("screen", "")), list(hint)), 16384)
-    font = Path(options["font"]).expanduser()
-    if not font.is_file():
-        result = subprocess.run(["fc-match", "-f", "%{file}", options["font"]],
-                                check=True, capture_output=True, text=True, timeout=3)
-        font = Path(result.stdout.strip())
-    if not font.is_file():
-        raise ValueError("Could not find the selected font")
+    font = resolve_font(options["font"])
     names = SIGNATURE_OPTION_NAMES + (("video_preview_ms",) if input_format == "video" else ())
     return dict({name: options[name] for name in names},
                 atlas_type="sdf",
@@ -282,10 +277,7 @@ class RenderQueue:
             job.update(state="superseded", stage="Replaced by newer settings")
             process = job.get("process")
             if process is not None and process.poll() is None:
-                try:
-                    os.killpg(process.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
+                terminate_process_tree(process)
 
     def _expire(self) -> None:
         now = time.monotonic()
@@ -626,14 +618,11 @@ class RenderQueue:
                 command = self._command(job)
                 recent_lines: list[str] = []
                 with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                      text=True, bufsize=1, start_new_session=True) as process:
+                                      text=True, bufsize=1, **process_group_options()) as process:
                     with self.lock:
                         self.worker_process = job["process"] = process
                         if job["state"] == "superseded":
-                            try:
-                                os.killpg(process.pid, signal.SIGTERM)
-                            except ProcessLookupError:
-                                pass
+                            terminate_process_tree(process)
                     assert process.stdout is not None
                     for line in process.stdout:
                         line = line.strip()

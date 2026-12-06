@@ -15,6 +15,19 @@ TestCase {
     Component { id: playerComponent; Wallpaper.SlideshowPlayer {} }
     Component { id: shaderComponent; Wallpaper.AsciiShader { width: 16; height: 16 } }
 
+    function test_local_file_urls_data() {
+        return [
+            {tag: "posix", path: "/home/a #é/render%1", url: "file:///home/a%20%23%C3%A9/render%251"},
+            {tag: "drive", path: "C:/Users/a #é/render%1", url: "file:///C:/Users/a%20%23%C3%A9/render%251"},
+            {tag: "unc", path: "//server/share/a #é", url: "file://server/share/a%20%23%C3%A9"}
+        ]
+    }
+
+    function test_local_file_urls(data) {
+        const shader = createTemporaryObject(shaderComponent, tests)
+        compare(shader.localFileUrl(data.path), data.url)
+    }
+
     function manifest(imageCount) {
         return {image_count: imageCount, frame_count: 4, output_size: [4, 4],
             cell_size: [2, 2], atlas_count: 1, invert_ink: false,

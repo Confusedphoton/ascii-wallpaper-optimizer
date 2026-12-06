@@ -43,9 +43,22 @@ def main() -> None:
         default="auto",
         help="override GPU detection (ROCm is supported on Linux)",
     )
+    parser.add_argument("--desktop", action="store_true", help="Install the standalone Windows/macOS player and preview UI")
+    parser.add_argument("--use-mps", action="store_true", help="Verify experimental Apple Metal/MPS support (macOS only)")
     args = parser.parse_args()
+    if args.use_mps and (sys.platform != "darwin" or args.backend != "auto"):
+        parser.error("--use-mps requires macOS and --backend auto (the default).")
 
-    if args.backend == "auto":
+    if sys.platform == "darwin" and args.backend in ("auto", "cpu"):
+        # macOS needs the native PyPI wheel, not the Linux/Windows CPU index.
+        backend = None
+        print("Using native macOS PyTorch with " + ("experimental MPS" if args.use_mps else "CPU") + " solving.", flush=True)
+    elif sys.platform == "darwin":
+        parser.error("This macOS prototype supports --backend cpu or auto.")
+    elif args.backend == "auto" and sys.platform == "win32":
+        backend = "auto"
+        print("Asking uv to select a compatible Windows PyTorch build.", flush=True)
+    elif args.backend == "auto":
         vendors = detect_gpu_vendors()
         if "NVIDIA" in vendors:
             backend = "auto"
@@ -67,26 +80,19 @@ def main() -> None:
             parser.error("ROCm PyTorch wheels are supported here only on Linux.")
         print(f"Using the requested {args.backend} PyTorch backend.", flush=True)
 
+    python = VENV / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
     commands = []
-    if not (VENV / "bin/python").is_file():
+    if not python.is_file():
         commands.append(["uv", "venv", "--python", ">=3.10", str(VENV)])
-    commands.extend((
-        [
-            "uv",
-            "pip",
-            "install",
-            "--python",
-            str(VENV / "bin/python"),
-            "--torch-backend",
-            backend,
-            "--reinstall-package",
-            "torch",
-            "-e",
-            ".",
-        ],
-        [str(VENV / "bin/python"), "-m", "ascii_optimizer.launcher", "-m", "ascii_optimizer.runtime", "--backend",
-         "rocm" if backend.startswith("rocm") else "cuda" if backend != "cpu" else "cpu"],
-    ))
+    install = ["uv", "pip", "install", "--python", str(python)]
+    if backend is not None:
+        install.extend(("--torch-backend", backend))
+    install.extend(("--reinstall-package", "torch", "-e", ".[desktop]" if args.desktop else "."))
+    verification = ("mps" if args.use_mps else "cpu" if backend is None else
+                    "auto" if backend == "auto" else "rocm" if backend.startswith("rocm") else
+                    "cpu" if backend == "cpu" else "cuda")
+    commands.extend((install, [str(python), "-m", "ascii_optimizer.launcher", "-m", "ascii_optimizer.runtime",
+                              "--backend", verification]))
     try:
         for command in commands:
             print("+", " ".join(command), flush=True)

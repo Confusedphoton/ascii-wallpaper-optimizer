@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import torch
 
 from ..assets import sdf_to_mask
@@ -34,6 +36,7 @@ def render_flow(target, masks, *, source_lab, solve_background, invert_ink,
             on_progress=(lambda f, stage: on_progress(0.15 * f, stage))
             if on_progress is not None else None,
         )
+        field = replace(field, velocity=field.velocity.to(device), confidence=field.confidence.to(device))
         flow_costs, summary = glyph_flow_costs(field, torch.as_tensor(eval_masks, device=device))
         if flow_diagnostics is not None:
             flow_diagnostics.update(field=field, costs=flow_costs, **field.diagnostics, **summary)

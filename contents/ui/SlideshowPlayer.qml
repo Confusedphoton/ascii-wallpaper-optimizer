@@ -41,7 +41,10 @@ Item {
         } else {
             pausedDuration += Date.now() - pausedAt
             pausedAt = 0
-            scheduleFrame()
+            // Loading is bound to the frame selected by this player. Finish
+            // the binding update before a completed transition selects its
+            // still endpoint, otherwise newer Qt versions detect recursion.
+            Qt.callLater(scheduleFrame)
         }
     }
 

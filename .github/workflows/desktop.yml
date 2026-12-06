@@ -1,0 +1,28 @@
+name: Desktop prototype
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+      - name: Create environment
+        run: uv venv --python 3.12
+      - name: Install native CPU renderer and desktop dependencies
+        run: uv run --no-project python scripts/setup_environment.py --desktop --backend cpu
+      - name: Install test runner
+        run: uv pip install pytest
+      - name: Verify portable rendering and desktop playback
+        run: uv run --no-sync python -m ascii_optimizer.launcher -m pytest -q tests/test_desktop.py tests/test_process_control.py tests/test_runtime.py tests/test_launcher.py tests/test_archive.py tests/test_mps.py
+      - name: Build distributable wheel and source archive
+        run: uv build
