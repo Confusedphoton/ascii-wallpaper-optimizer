@@ -78,7 +78,7 @@ def test_compressed_archive_roundtrip_preserves_playback_and_excludes_stale_asse
     destination = tmp_path / "playback"
     assert not destination.exists()
     assert archive.extract_archive(compressed, destination) == manifest
-    assert set(str(path.relative_to(destination)) for path in destination.rglob("*")
+    assert set(path.relative_to(destination).as_posix() for path in destination.rglob("*")
                if path.is_file()) == set(paths)
     for name in paths:
         assert (destination / name).read_bytes() == (rendered / name).read_bytes()
