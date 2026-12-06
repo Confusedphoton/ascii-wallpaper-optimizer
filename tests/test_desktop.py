@@ -124,7 +124,9 @@ sys.excepthook = fail_callback
     output = result.stdout + result.stderr
     if result.returncode == 77:
         pytest.skip(output.strip())
-    if "Failed to create OpenGL context" in output:
+    # Qt 6.12 reports a missing GL driver as a failed graphics backend rather than a context.
+    if any(message in output for message in ("Failed to create OpenGL context",
+                                             "Failed to initialize graphics backend")):
         pytest.skip("Qt Quick RHI is unavailable")
     assert result.returncode == 0, output
     assert not any(message in output for message in ("Binding loop detected", "ReferenceError:", "TypeError:")), output
@@ -149,6 +151,10 @@ args = make_parser().parse_args(['--windowed', '--slide-interval', '0.1', '--tra
 c = DesktopController(app, args, stage_player(Path(sys.argv[2]) / 'player'))
 app.aboutToQuit.connect(c.shutdown)
 c.start()
+if sys.platform == 'win32':
+    # Windows enforces a minimum width on captioned windows; frameless ones can be 16x8.
+    from PySide6.QtCore import Qt
+    c.views[0].setFlags(c.views[0].flags() | Qt.WindowType.FramelessWindowHint)
 c.views[0].resize(16, 8)
 samples = set()
 checks = 0
@@ -165,7 +171,8 @@ def sample():
             expected = QImage(str(Path(sys.argv[1]) / 'stills/0000/preview.png'))
             # QT_SCALE_FACTOR does not override a native HiDPI ratio (e.g. Retina at 2x).
             scale = image.devicePixelRatio()
-            assert (image.width(), image.height()) == (round(16 * scale), round(8 * scale))
+            assert (image.width(), image.height()) == (round(16 * scale), round(8 * scale)), \
+                (image.width(), image.height(), scale, view.width(), view.height())
             for y in range(8):
                 for x in range(16):
                     a, b = image.pixelColor(int(x * scale), int(y * scale)), expected.pixelColor(x, y)
@@ -243,6 +250,12 @@ if sys.platform == 'win32':
     probe = WindowsDesktop()
     if not probe.api.FindWindowW('Progman', None):
         print('Explorer is not running in this Windows session')
+        raise SystemExit(77)
+    try:
+        probe._wallpaper_worker()
+    except RuntimeError as error:
+        # Headless sessions (such as CI runners) have Progman but no wallpaper WorkerW.
+        print(f'No wallpaper WorkerW in this Windows session: {error}')
         raise SystemExit(77)
 app = QApplication([])
 app.setOrganizationName('ASCII Wallpaper Tests')

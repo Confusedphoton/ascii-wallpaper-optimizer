@@ -261,7 +261,9 @@ def simulate_flow_loop(source, cell, *, frames=120, seed=0, eddies=DEFAULT_FLOW_
             history[index] = simulation.velocity.cpu().numpy()
             if index >= frames + 1 and index - frames - 1 <= frames:
                 start = index - frames - 1
-                a, b = history[start], history[start + frames]
+                # Copies, not memmap views: a lingering view keeps velocity.dat mapped,
+                # and Windows cannot delete the temporary directory while it is.
+                a, b = np.array(history[start]), np.array(history[start + frames])
                 amplitude = max(float(np.sqrt(np.mean(a * a))), 1e-6)
                 mismatch = float(np.sqrt(np.mean((a - b) ** 2))) / amplitude
                 da = history[start + 1] - a

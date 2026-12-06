@@ -50,6 +50,11 @@ def _zip(path: Path, manifest: dict, *, extras=(), omit=()):
             if name not in omit:
                 package.writestr(name, json.dumps(manifest) if name == "manifest.json" else b"map")
         for member in extras:
+            # ZipInfo rewrites os.sep to "/" on Windows; restore the raw name so unsafe
+            # members such as "video\\outside" are really stored as written.
+            if isinstance(member, str):
+                name, member = member, zipfile.ZipInfo(member)
+                member.filename = name
             package.writestr(member, b"extra")
 
 
