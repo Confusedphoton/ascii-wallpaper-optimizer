@@ -112,6 +112,17 @@ def run_qt_script(tmp_path, code, *arguments, timeout=30):
     code = '''
 import sys, traceback
 from PySide6.QtCore import QCoreApplication
+if sys.platform == 'darwin':
+    # Without this, Qt activates every test process when it shows a window,
+    # pulling focus from whatever the developer is doing on each test.
+    from PySide6.QtCore import Qt
+    QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_PluginApplication)
+    try:
+        import AppKit
+        AppKit.NSApplication.sharedApplication().setActivationPolicy_(
+            AppKit.NSApplicationActivationPolicyAccessory)
+    except ImportError:
+        pass
 def fail_callback(kind, value, trace):
     traceback.print_exception(kind, value, trace)
     application = QCoreApplication.instance()
@@ -209,6 +220,9 @@ app.setQuitOnLastWindowClosed(False)
 args = make_parser().parse_args(['--windowed', '--render', '--size', '16x16', '--cell', '8x8',
     '--chars', ' .#', '--steps', '1', '--device', 'cpu', sys.argv[1]])
 c = DesktopController(app, args, stage_player(Path(sys.argv[2]) / 'player'))
+# Starting a render deliberately shows and activates the controls window; the
+# test only reads its widgets, and showing it would take focus on every run.
+c.show_panel = lambda: None
 app.aboutToQuit.connect(c.shutdown)
 c.start()
 previous = None
