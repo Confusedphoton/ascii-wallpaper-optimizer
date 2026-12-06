@@ -19,7 +19,8 @@ from ascii_optimizer.desktop import load_manifest, renderer_command
 
 def test_native_font_discovery_without_fontconfig(tmp_path, monkeypatch):
     source = fonts.resolve_font("Monospace")
-    shutil.copy2(source, tmp_path / ("arbitrary-name" + source.suffix))
+    # copyfile, not copy2: macOS refuses to copy flags from SIP-protected system fonts.
+    shutil.copyfile(source, tmp_path / ("arbitrary-name" + source.suffix))
     family = ImageFont.truetype(str(source), 12).getname()[0]
     monkeypatch.setattr(fonts.shutil, "which", lambda _: None)
     monkeypatch.setattr(fonts, "_font_directories", lambda: [tmp_path])
@@ -156,16 +157,18 @@ def sample():
     view = c.views[0]
     root = view.rootObject()
     assert not root.property('error'), root.property('error')
-    if root.property('ready'):
+    if root.property('ready') and view.isExposed():
         image = view.grabWindow()
         assert not image.isNull()
         samples.add(bytes(image.constBits()))
         if sys.argv[3] == 'static':
             expected = QImage(str(Path(sys.argv[1]) / 'stills/0000/preview.png'))
-            assert (image.width(), image.height()) == (16, 8)
+            # QT_SCALE_FACTOR does not override a native HiDPI ratio (e.g. Retina at 2x).
+            scale = image.devicePixelRatio()
+            assert (image.width(), image.height()) == (round(16 * scale), round(8 * scale))
             for y in range(8):
                 for x in range(16):
-                    a, b = image.pixelColor(x, y), expected.pixelColor(x, y)
+                    a, b = image.pixelColor(int(x * scale), int(y * scale)), expected.pixelColor(x, y)
                     assert max(abs(a.red()-b.red()), abs(a.green()-b.green()), abs(a.blue()-b.blue())) <= 3
     checks += 1
     if checks >= 30:
