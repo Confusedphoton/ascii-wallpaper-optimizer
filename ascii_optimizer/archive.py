@@ -239,7 +239,8 @@ def write_archive(directory: Path, destination: Path) -> None:
             archive.comment = _ARCHIVE_COMMENT
             for name in _asset_paths(layout):
                 archive.write(_source_file(directory, name), name)
-        with temporary_path.open("rb") as stream:
+        # Windows can only flush a handle opened for writing; "rb" raises EBADF there.
+        with temporary_path.open("r+b") as stream:
             os.fsync(stream.fileno())
         os.replace(temporary_path, destination)
     finally:

@@ -53,4 +53,4 @@ def test_real_mps_render_styles_return_finite_grids(style, perceptual, tmp_path)
     assert np.isfinite(grid.color).all()
     assert np.isfinite(render_grid(grid, masks)).all()
     if trace is not None:
-        assert trace.save(tmp_path)["records"] > 0
+        assert len(trace.save(tmp_path)["records"]) > 0

@@ -50,6 +50,11 @@ def _zip(path: Path, manifest: dict, *, extras=(), omit=()):
             if name not in omit:
                 package.writestr(name, json.dumps(manifest) if name == "manifest.json" else b"map")
         for member in extras:
+            # ZipInfo rewrites os.sep to "/" on Windows; restore the raw name so unsafe
+            # members such as "video\\outside" are really stored as written.
+            if isinstance(member, str):
+                name, member = member, zipfile.ZipInfo(member)
+                member.filename = name
             package.writestr(member, b"extra")
 
 
@@ -73,7 +78,7 @@ def test_compressed_archive_roundtrip_preserves_playback_and_excludes_stale_asse
     destination = tmp_path / "playback"
     assert not destination.exists()
     assert archive.extract_archive(compressed, destination) == manifest
-    assert set(str(path.relative_to(destination)) for path in destination.rglob("*")
+    assert set(path.relative_to(destination).as_posix() for path in destination.rglob("*")
                if path.is_file()) == set(paths)
     for name in paths:
         assert (destination / name).read_bytes() == (rendered / name).read_bytes()

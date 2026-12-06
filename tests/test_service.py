@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import threading
@@ -13,7 +14,7 @@ from urllib.request import Request, urlopen
 import pytest
 from PIL import Image
 
-from ascii_optimizer import service
+from ascii_optimizer import fonts, service
 from ascii_optimizer.settings import normalize_options
 
 
@@ -400,7 +401,11 @@ def test_http_validation_status_and_manifest_generation(tmp_path, request_settin
 
 
 def test_worker_publishes_real_default_headroom_assets_and_recovers_disk_cache(tmp_path, request_settings):
-    font = subprocess.check_output(["fc-match", "-f", "%{file}", "DejaVu Sans Mono"], text=True).strip()
+    # fontconfig is Linux-only; elsewhere fall back to the native monospace font.
+    if shutil.which("fc-match"):
+        font = subprocess.check_output(["fc-match", "-f", "%{file}", "DejaVu Sans Mono"], text=True).strip()
+    else:
+        font = str(fonts.resolve_font("Monospace"))
     raw = dict(request_settings, font=font, style="headroom", chars=service.normalize_options({})["chars"])
     render_queue = service.RenderQueue(tmp_path / "cache")
     submitted = render_queue.submit(raw)
