@@ -19,7 +19,7 @@ import threading
 import uuid
 
 from .archive import manifest_asset_paths
-from .desktop_resources import stage_player
+from .desktop_resources import ensure_player, stage_player
 from .process_control import process_group_options, terminate_process_tree
 
 
@@ -300,7 +300,7 @@ def DesktopController(app, args, player):
                     view.setFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
                                   | Qt.WindowType.WindowDoesNotAcceptFocus)
                     view.setGeometry(screen.geometry())
-                view.setSource(QUrl.fromLocalFile(str(player)))
+                view.setSource(QUrl.fromLocalFile(str(ensure_player(player))))
                 if view.status() == QQuickView.Status.Error:
                     errors = "\n".join(error.toString() for error in view.errors())
                     view.deleteLater()

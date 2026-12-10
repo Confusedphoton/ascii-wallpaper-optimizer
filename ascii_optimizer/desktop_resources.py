@@ -47,7 +47,7 @@ def stage_player(destination: Path) -> Path:
         shutil.copy2(source / name, destination / name)
     shutil.copy2(Path(__file__).parent / "desktop_ui/Player.qml", destination / "Player.qml")
     shaders = destination / "shaders"
-    shaders.mkdir()
+    shaders.mkdir(exist_ok=True)
     compiler = find_desktop_qsb()
     for source_shader in sorted((source / "shaders").iterdir()):
         if source_shader.suffix not in (".vert", ".frag"):
@@ -57,3 +57,28 @@ def stage_player(destination: Path) -> Path:
                         "-o", str(shaders / (source_shader.name + ".qsb")), str(source_shader)],
                        check=True, capture_output=True, text=True)
     return destination / "Player.qml"
+
+
+def player_is_staged(player: Path) -> bool:
+    directory = player.parent
+    if not player.is_file() or not all((directory / name).is_file() for name in PLAYBACK_FILES):
+        return False
+    shaders = directory / "shaders"
+    try:
+        sources = [path for path in playback_source().joinpath("shaders").iterdir()
+                   if path.suffix in (".vert", ".frag")]
+    except OSError:
+        return False
+    return all((shaders / (source.name + ".qsb")).is_file() for source in sources)
+
+
+def ensure_player(player: Path) -> Path:
+    """Re-stage the player if something deleted it while the app was running.
+
+    The player lives in a temporary directory for the life of the process, and
+    macOS purges old files from its temp folder after a few days. Without this
+    the next view rebuild (display change, wake) fails to load Player.qml.
+    """
+    if player_is_staged(player):
+        return player
+    return stage_player(player.parent)
