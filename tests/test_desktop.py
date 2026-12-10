@@ -292,3 +292,23 @@ c.host.refresh(view)
 QTimer.singleShot(250, app.quit)
 raise SystemExit(app.exec())
 ''', directory, tmp_path)
+
+
+def test_player_is_restaged_after_temp_cleanup(tmp_path):
+    # macOS purges old files from its temp folder while the app keeps running;
+    # the next view rebuild must not fail to find Player.qml.
+    pytest.importorskip("PySide6")
+    from ascii_optimizer.desktop_resources import ensure_player, player_is_staged, stage_player
+
+    try:
+        player = stage_player(tmp_path / "player")
+    except RuntimeError as error:
+        pytest.skip(str(error))
+    assert player_is_staged(player)
+    for path in sorted(player.parent.rglob("*"), reverse=True):
+        if path.is_file():
+            path.unlink()
+    assert (player.parent / "shaders").is_dir() and not player_is_staged(player)
+
+    assert ensure_player(player) == player
+    assert player_is_staged(player)
